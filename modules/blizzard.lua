@@ -14,6 +14,12 @@
      COMBAT_TEXT_TO_ANIMATE no longer exist. Hooking the old name raised an
      error at load, which also stopped x.blizzardOptions being defined and so
      broke the rest of core.lua's setup (/xct among it).
+
+     WoW: Forever (the mainline engine) has the same frame, but its damage, heal
+     and aura messages are secret strings: there the hook only hands each message
+     to modules/sources.lua, which keeps the plain "Health Low" / "Mana Low" edges
+     (the one low-mana signal on that client). Nothing is removed from Blizzard's
+     display there; hiding it is the profile's hideBlizzardText option.
 ]]
 
 
@@ -21,8 +27,16 @@ local _, addon = ...
 local x = addon.engine
 local L = addon.L
 
+if addon.useEventSources then
+  if CombatText and CombatText.AddMessage then
+    hooksecurefunc(CombatText, "AddMessage", function(_, message, scrollFunction, r, g, b, displayType)
+      if x.OnBlizzardCombatTextMessage then
+        x.OnBlizzardCombatTextMessage(message, r, g, b, displayType)
+      end
+    end)
+  end
 -- Intercept Messages Sent by other Add-Ons that use CombatText:AddMessage
-if CombatText and CombatText.AddMessage and CombatText.ReleaseFontString then
+elseif CombatText and CombatText.AddMessage and CombatText.ReleaseFontString then
   hooksecurefunc(CombatText, "AddMessage", function(self, message, scrollFunction, r, g, b, displayType, isStaggered)
     if not x.db.profile.blizzardFCT.enableFloatingCombatText then
       -- AddMessage returns early, adding nothing, when its pool is empty;
