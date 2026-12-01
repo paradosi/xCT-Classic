@@ -16,7 +16,7 @@
      Sources, and what they feed:
        UNIT_COMBAT("player")          incoming damage, misses, heals, power
                                       (flags are plain; the amount is secret
-                                      since 70707 and only engine-formatted)
+                                      on the release client, engine-formatted)
        COMBAT_TEXT_UPDATE             in-combat buff/debuff and proc lines
                                       (the name is a secret string: printed,
                                       never filtered, cached or compared)
@@ -126,8 +126,9 @@ local function IncomingMiss(missType)
   x.CombatEventHandlers.IncomingMiss(a)
 end
 
--- The amount became secret on build 70707 (patch notes: "The amount payload of the
--- UNIT_COMBAT event is now a secret value"). These lines take it as given: the flag
+-- The amount is secret on the release client: the patch notes for 70707 announced it
+-- and the 70755 API docs mark it `SecretValue` (UnitDocumentation.lua, UNIT_COMBAT).
+-- These lines take it as given: the flag
 -- decides hit or miss, the engine formats the number, and everything that has to read
 -- it (the minimum-amount filters, the heal merger, overheal and absorb adjustments) is
 -- skipped. There is no spell id here, so the spell filters have nothing to match either.
@@ -290,13 +291,12 @@ local function SecretAuraLine(spellName, isBuff, isGaining)
   x:AddMessage("general", message, color)
 end
 
+-- No icon and no invisible spacer: every line in this frame is a bare secret name, so a
+-- spacer has no icon line to line up with, and the procs Icons options are greyed out
+-- on this client, so a spacer drawn from those settings could not be turned off.
 local function SecretProcLine(spellName, colorName)
   if not Active() or spellName == nil or not ShowReactives() then return end
-  local settings = x.db.profile.frames.procs
-  local message = x:GetSpellTextureFormatted(nil, spellName,
-    settings.iconsEnabled and settings.iconsSize or -1,
-    settings.spacerIconsEnabled, settings.fontJustify)
-  x:AddMessage("procs", message, colorName)
+  x:AddMessage("procs", spellName, colorName)
 end
 
 x.combat_events.SPELL_AURA_START = function(spellName) SecretAuraLine(spellName, true, true) end

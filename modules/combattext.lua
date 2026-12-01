@@ -575,7 +575,7 @@ end
     message,        [string] - The message that will be used (usually the amount)
     iconSize,       [number] - The format size of the icon
     showInvisibleIcon,[bool] - Whether or not to include a blank icon (also req iconSize to be -1 if disabled)
-    justify,        [string] - Can be 'LEFT' or 'RIGHT'
+    justify,        [string] - 'LEFT', 'RIGHT' or 'CENTER'
     strColor,       [string] - the color to be used or defaults white
     mergeOverride,    [bool] - If enable, will format like: "Messsage x12" where 12 is entries
     entries         [number] - The number of entries to use
@@ -587,6 +587,7 @@ end
 --]=====================================================]
 function x:GetSpellTextureFormatted( spellID, message, iconSize, showInvisibleIcon, justify, strColor, mergeOverride, entries )
   local icon = x.BLANK_ICON
+  local blank = false -- true when the icon is known to be the invisible spacer
   strColor = strColor or format_strcolor_white
   if issecretvalue(spellID) then
     -- A secret spell id (an interrupted cast on Forever) may not be compared or
@@ -595,19 +596,31 @@ function x:GetSpellTextureFormatted( spellID, message, iconSize, showInvisibleIc
     icon = C_Spell.GetSpellTexture(spellID) or x.BLANK_ICON
   elseif spellID == nil then
     icon = x.BLANK_ICON -- no spell attribution; keep the spacer (C_Spell rejects nil)
+    blank = true
   elseif spellID == 0 then
     icon = PET_ATTACK_TEXTURE
   elseif type(spellID) == 'string' then
     icon = spellID
   else
-    icon = C_Spell.GetSpellTexture( addon.replaceSpellId[spellID] or spellID ) or x.BLANK_ICON
+    local texture = C_Spell.GetSpellTexture( addon.replaceSpellId[spellID] or spellID )
+    icon = texture or x.BLANK_ICON
+    blank = texture == nil
   end
 
   if iconSize < 1 then
     icon = x.BLANK_ICON
+    blank = true
   else
     -- always show unless we specify enableIcons to be off (overriding iconSize to be -1)
     showInvisibleIcon = true
+  end
+
+  -- The spacer lines text up with the icon lines in a LEFT or RIGHT frame. A CENTER
+  -- frame centers each line as a whole, so a spacer there lines nothing up and only
+  -- pushes the text half its width off center (on Forever every in-combat aura line
+  -- has no spell id, so the General frame's buff lines sat left of the plain lines).
+  if blank and justify == "CENTER" then
+    showInvisibleIcon = false
   end
 
   if mergeOverride then
