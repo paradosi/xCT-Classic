@@ -861,6 +861,7 @@ x.events = {
     end,
 
   ["CHAT_MSG_LOOT"] = function(msg)
+      if issecretvalue(msg) then return end
       local preMessage, _, itemString, itemName, amount = string.match(msg, format_getItemString)
 
       if (not preMessage or preMessage == "") and format_getCraftedItemString then
@@ -954,6 +955,7 @@ x.events = {
       end
     end,
   ["CHAT_MSG_CURRENCY"] = function(msg)
+      if issecretvalue(msg) then return end
       if not ShowLootCurrency() then return end
       -- get currency from chat
       local currencyLink, amountGained = msg:match(format_currency_multiple)
@@ -987,6 +989,7 @@ x.events = {
       x:AddMessage("loot", message, {1, 1, 1})
     end,
   ["CHAT_MSG_MONEY"] = function(msg)
+      if issecretvalue(msg) then return end
       if not ShowLootMoney() then return end
       local g, s, c = tonumber(msg:match(GOLD_AMOUNT:gsub("%%d", "(%%d+)"))), tonumber(msg:match(SILVER_AMOUNT:gsub("%%d", "(%%d+)"))), tonumber(msg:match(COPPER_AMOUNT:gsub("%%d", "(%%d+)")))
       local money, o = (g and g * 10000 or 0) + (s and s * 100 or 0) + (c or 0), MONEY .. ": "
@@ -1043,7 +1046,7 @@ formatNameTypes = {
 		-- secret name or GUID on restricted maps: print a secret name as it is, and
 		-- skip the realm strip and the class-colour lookup that would need to read it.
 		if not name then return "" end
-		local plainName, plainGUID = not issecretvalue(name), guid ~= nil and not issecretvalue(guid)
+		local plainName, plainGUID = not issecretvalue(name), not issecretvalue(guid) and guid ~= nil
 
 		if settings.removeRealmName and plainName then
 			name = smatch(name, format_remove_realm) or name

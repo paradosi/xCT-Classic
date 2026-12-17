@@ -176,7 +176,7 @@ local function SecretEnergize(amount)
   local settings = x.db.profile.frames.power
   if not settings.showEnergyGains then return end
   local powerType = UnitPowerType(x.player.unit)
-  if powerType == nil or issecretvalue(powerType) then return end
+  if issecretvalue(powerType) or powerType == nil then return end
   local energyType = x.POWER_LOOKUP[powerType]
   -- Same default as IsResourceDisabled in combattext.lua: a resource without a setting
   -- stays hidden.
@@ -249,7 +249,7 @@ local function OnUnitCombat(unit, event, flag, amount, school)
     if amount <= 0 then return end
     -- The event carries no power type; the player's primary power is the only guess.
     local powerType = UnitPowerType(x.player.unit)
-    if powerType == nil or issecretvalue(powerType) then return end
+    if issecretvalue(powerType) or powerType == nil then return end
     local a = NewArgs()
     a.amount = amount
     a.powerType = powerType
@@ -268,7 +268,7 @@ end
 -- replacements print the name as-is with the frame's icon spacer and skip everything
 -- that would have to read it (spellCache, name filters, stack counts).
 local function SecretAuraLine(spellName, isBuff, isGaining)
-  if not Active() or spellName == nil then return end
+  if not Active() or (not issecretvalue(spellName) and spellName == nil) then return end
   -- Out of combat the UNIT_AURA path prints the same line with a name, an icon and
   -- the filters; this one is for the time the aura payload is secret.
   if AurasReadable() then return end
@@ -295,7 +295,7 @@ end
 -- spacer has no icon line to line up with, and the procs Icons options are greyed out
 -- on this client, so a spacer drawn from those settings could not be turned off.
 local function SecretProcLine(spellName, colorName)
-  if not Active() or spellName == nil or not ShowReactives() then return end
+  if not Active() or (not issecretvalue(spellName) and spellName == nil) or not ShowReactives() then return end
   x:AddMessage("procs", spellName, colorName)
 end
 
@@ -338,7 +338,7 @@ local function RescanAuras()
 end
 
 local function AuraLine(name, spellId, isHarmful, suffix)
-  if name == nil or issecretvalue(name) then return end
+  if issecretvalue(name) or name == nil then return end
   local a = NewArgs()
   a.spellName = name
   a.spellId = spellId
@@ -409,7 +409,7 @@ if LowHealthFrame and LowHealthFrame.HookScript then
 end
 
 function x.OnBlizzardCombatTextMessage(message)
-  if not Active() or message == nil or issecretvalue(message) then return end
+  if not Active() or issecretvalue(message) or message == nil then return end
   if message == HEALTH_LOW then
     LowHealthEdge()
   elseif message == MANA_LOW then
@@ -427,9 +427,9 @@ local guidNames, guidNameCount = {}, 0
 
 local function RememberUnit(unit)
   local guid = UnitGUID(unit)
-  if guid == nil or issecretvalue(guid) or guidNames[guid] then return end
+  if issecretvalue(guid) or guid == nil or guidNames[guid] then return end
   local name = UnitName(unit)
-  if name == nil or issecretvalue(name) then return end
+  if issecretvalue(name) or name == nil then return end
   if guidNameCount >= 200 then
     wipe(guidNames)
     guidNameCount = 0
@@ -440,18 +440,18 @@ end
 
 local function OnPartyKill(attacker, victim)
   if not Active() or not ShowPartyKill() then return end
-  if attacker == nil or victim == nil or issecretvalue(attacker) or issecretvalue(victim) then return end
+  if issecretvalue(attacker) or issecretvalue(victim) or attacker == nil or victim == nil then return end
   local mine = attacker == x.player.guid
   if not mine and ShowPetDamage() then
     local pet = UnitGUID("pet")
-    mine = pet ~= nil and not issecretvalue(pet) and pet == attacker
+    mine = not issecretvalue(pet) and pet ~= nil and pet == attacker
   end
   if not mine then return end
 
   local name = guidNames[victim]
   if not name then
     local targetGUID = UnitGUID("target")
-    if targetGUID ~= nil and not issecretvalue(targetGUID) and targetGUID == victim then
+    if not issecretvalue(targetGUID) and targetGUID ~= nil and targetGUID == victim then
       name = UnitName("target")
       if issecretvalue(name) then name = nil end
     end
@@ -536,7 +536,7 @@ local function MatchAmount(list, msg)
 end
 
 local function OnFactionChange(msg)
-  if not Active() or not ShowFaction() or msg == nil or issecretvalue(msg) then return end
+  if not Active() or not ShowFaction() or issecretvalue(msg) or msg == nil then return end
   if not factionPatterns then BuildChatPatterns() end
   local amount, faction = MatchAmount(factionPatterns, msg)
   if amount and faction then
@@ -545,7 +545,7 @@ local function OnFactionChange(msg)
 end
 
 local function OnHonorGain(msg)
-  if not Active() or not ShowHonor() or msg == nil or issecretvalue(msg) then return end
+  if not Active() or not ShowHonor() or issecretvalue(msg) or msg == nil then return end
   if not honorPatterns then BuildChatPatterns() end
   local amount = MatchAmount(honorPatterns, msg)
   if not amount then
