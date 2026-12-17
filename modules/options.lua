@@ -158,6 +158,8 @@ local BOOLEAN_CVARS = {
   "floatingCombatTextCombatDamage",
   "floatingCombatTextCombatDamageAllAutos",
   "floatingCombatTextCombatHealing",
+  "floatingCombatTextCombatHealingAbsorbSelf",
+  "floatingCombatTextCombatHealingAbsorbTarget",
   "floatingCombatTextCombatLogPeriodicSpells",
   "floatingCombatTextCombatState",
   "floatingCombatTextComboPoints",
@@ -210,14 +212,15 @@ end
 -- =====================================================
 -- Options that read data this client does not provide are disabled rather than hidden,
 -- so the panel keeps its shape, and a ForeverNote at the top of each affected section
--- says why. Outgoing lines are not produced there by decision (doc/forever-support.md,
--- 8.1: the attribution that other events allow is a guess, and an inexact frame is worse
--- than none), so every outgoing option hangs on NoOutgoing; addon.outgoingSources is the
--- one switch that would re-enable them should that ever change. cvarMissing greys a
--- Blizzard FCT toggle whose cvar the client does not have under either name.
+-- says why. Outgoing lines come from modules/outgoing.lua, which sets
+-- addon.outgoingSources; NoOutgoing gates the outgoing options on that. Their amounts
+-- are secret values, so whatever adds them up or compares them (the merger, the
+-- thresholds) hangs on SecretAmounts. cvarMissing greys a Blizzard FCT toggle whose
+-- cvar the client does not have under either name.
 local function OnEventSources() return addon.useEventSources end
 local function NotEventSources() return not addon.useEventSources end
 local function NoOutgoing() return addon.useEventSources and not addon.outgoingSources end
+local function SecretAmounts() return addon.useEventSources end
 local function cvarMissing(info) return isCVarsDisabled() or ResolveCVarName(info[#info]) == nil end
 local function ForeverNote(order, text)
   return {
@@ -479,7 +482,7 @@ addon.options.args["spells"] = {
       type = 'group',
       order = 11,
       args = {
-        foreverNote = ForeverNote(0.5, L["the merger applies to incoming healing only: outgoing lines are not produced on this client (the combat log is closed to addons and the guesses that remain are not exact), so the swing, ranged, pet and critical merge options do nothing. Incoming heals carry no healer name here, so \"Merge Healing by Name\" merges them all into one line."]),
+        foreverNote = ForeverNote(0.5, L["amounts are secret values on this client and cannot be added up. A hit the merger would merge (swings, pet attacks, the listed spells) is shown on its own, in the merged format: critical hits without their marks when \"Hide Merged Criticals\" is on, pet hits in the pet colour with the pet's icon. The intervals, \"Merge Ranged Attacks\" and the dispel and healing merges do nothing; auto shots follow \"Merge Melee Swings\", as on TBC."]),
 
         enableMerger = {
           order = 1,
@@ -540,7 +543,6 @@ addon.options.args["spells"] = {
         },
 
         mergeSwings = {
-          disabled = NoOutgoing,
           order = 31,
           type = 'toggle',
           name = L["Merge Melee Swings"],
@@ -550,7 +552,7 @@ addon.options.args["spells"] = {
         },
 
         mergeRanged = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 32,
           type = 'toggle',
           name = L["Merge Ranged Attacks"],
@@ -567,7 +569,6 @@ addon.options.args["spells"] = {
         },
 
         mergePet = {
-          disabled = NoOutgoing,
           order = 35,
           type = 'toggle',
           name = L["Merge Pet Abilities"],
@@ -577,7 +578,6 @@ addon.options.args["spells"] = {
         },
 
         mergePetColor = {
-          disabled = NoOutgoing,
           order = 36,
           type = 'color',
           name = L["Pet Color"],
@@ -593,7 +593,6 @@ addon.options.args["spells"] = {
         },
 
         mergeDontMergeCriticals = {
-          disabled = NoOutgoing,
           order = 41,
           type = 'toggle',
           name = L["Don't Merge Critical Hits Together"],
@@ -604,7 +603,6 @@ addon.options.args["spells"] = {
         },
 
         mergeCriticalsWithOutgoing = {
-          disabled = NoOutgoing,
           order = 42,
           type = 'toggle',
           name = L["Merge Critical Hits with Outgoing"],
@@ -615,7 +613,6 @@ addon.options.args["spells"] = {
         },
 
         mergeCriticalsByThemselves = {
-          disabled = NoOutgoing,
           order = 43,
           type = 'toggle',
           name = L["Merge Critical Hits by Themselves"],
@@ -626,7 +623,6 @@ addon.options.args["spells"] = {
         },
 
         mergeHideMergedCriticals = {
-          disabled = NoOutgoing,
           order = 44,
           type = 'toggle',
           name = L["Hide Merged Criticals"],
@@ -640,13 +636,12 @@ addon.options.args["spells"] = {
     },
 
     classList = {
-      disabled = NoOutgoing,
       name = L["Class Spells"], --"List of Mergeable Spells |cff11a34a(Class Specific)|r",
       type = 'group',
       order = 21,
       childGroups = 'select',
       args = {
-        foreverNote = ForeverNote(0.5, L["merge intervals apply to outgoing spells, which are not produced on this client."]),
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -677,12 +672,11 @@ addon.options.args["spells"] = {
     },
 
     globalList = {
-      disabled = NoOutgoing,
       name = L["Global Spells"],
       type = 'group',
       order = 22,
       args = {
-        foreverNote = ForeverNote(0.5, L["merge intervals apply to outgoing spells, which are not produced on this client."]),
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -700,12 +694,11 @@ addon.options.args["spells"] = {
     },
 
     raceList = {
-      disabled = NoOutgoing,
       name = L["Racial Spells"],
       type = 'group',
       order = 23,
       args = {
-        foreverNote = ForeverNote(0.5, L["merge intervals apply to outgoing spells, which are not produced on this client."]),
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -736,7 +729,7 @@ addon.options.args["spellFilter"] = {
       order = 10,
       guiInline = true,
       args = {
-        foreverNote = ForeverNote(0.5, L["the outgoing thresholds do nothing: outgoing lines are not produced on this client."]),
+        foreverNote = ForeverNote(0.5, L["the outgoing thresholds do nothing: outgoing amounts are secret values on this client and cannot be compared."]),
         listSpacer0 = {
           type = "description",
           order = 0,
@@ -761,7 +754,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageValue = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 11,
           type = 'input',
           name = L["Outgoing Damage"],
@@ -771,7 +764,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageCritEnabled = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 13,
           type = 'toggle',
           name = L["Use Custom Criticals"],
@@ -781,7 +774,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageCritValue = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 12,
           type = 'input',
           name = L["Outgoing Damage (Critical)"],
@@ -801,7 +794,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingValue = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 15,
           type = 'input',
           name = L["Outgoing Healing"],
@@ -811,7 +804,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingCritEnabled = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 17,
           type = 'toggle',
           name = L["Use Custom Criticals"],
@@ -821,7 +814,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingCritValue = {
-          disabled = NoOutgoing,
+          disabled = SecretAmounts,
           order = 16,
           type = 'input',
           name = L["Outgoing Healing (Critical)"],
@@ -1092,7 +1085,7 @@ addon.options.args["spellFilter"] = {
       order = 50,
       guiInline = false,
       args = {
-        foreverNote = ForeverNote(0.5, L["outgoing lines are not produced on this client."]),
+        foreverNote = ForeverNote(0.5, L["the spell of an outgoing line is worked out from your casts, auras and swings on this client, so a filtered spell can slip through when several of your spells land at the same moment."]),
         title = {
           order = 0,
           type = "description",
@@ -1917,7 +1910,7 @@ addon.options.args["SoundAlerts"] = {
   type = 'group',
   order = 6,
   args = {
-    foreverNote = ForeverNote(0.5, L["critical-hit sounds need outgoing lines, which are not produced on this client. The low health and low mana sounds follow the game's own thresholds (35% health, 20% mana); the sliders do nothing."]),
+    foreverNote = ForeverNote(0.5, L["the low health and low mana sounds follow the game's own thresholds (35% health, 20% mana); the sliders do nothing."]),
     title = {
       type = "description",
       order = 0,
@@ -2939,7 +2932,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Frame"],
           args = {
-            foreverNote = ForeverNote(0.5, L["outgoing damage and healing lines are not produced on this client: the combat log is closed to addons, and the attribution that could be guessed from other events is not exact. Blizzard's own numbers over the target still work (Floating Combat Text page). The icon, name and content settings below are disabled."]),
+            foreverNote = ForeverNote(0.5, L["the combat log is closed to addons on this client, so an outgoing hit counts as yours when one of your own actions explains it the moment it lands: your swing or instant spell (the hit that comes with it, even when others hit the same target at that moment), your projectile (the hit of its school that arrives when its flight time says, learnt from your last bolt at that target), a tick of your DoT or HoT, your channel, a seal or poison proc, your damage shield, your pet's ability. Your pet's swings and your fire totem's strikes are told by their steady beat (alone at once, in a group once the beat is found). The first bolt at a new target can show a moment late. Amounts are secret values and cannot be added up: a hit the merger would merge is shown on its own, in the merged format, and nothing is filtered by size. Absorbs, overhealing, names and the Kill Command swap are not available."]),
             frameSettings = {
               type = 'description',
               order = 0,
@@ -3290,7 +3283,7 @@ addon.options.args["Frames"] = {
         },
 
         names = {
-          disabled = NoOutgoing,
+          disabled = OnEventSources,
           order = 50,
           type = 'group',
           name = L["Names"],
@@ -3596,6 +3589,7 @@ addon.options.args["Frames"] = {
               desc = L["Change the source of |cff11a34aKill Command|r to be the |cffFF8000Player|r. This is helpful when you to turn off |cffFF8000Pet|r damage."],
               get = get2,
               set = set2,
+              disabled = OnEventSources,
               hidden = function()return x.player.class~='HUNTER'end
             },
             enableVehicleDmg = {
@@ -3636,6 +3630,7 @@ addon.options.args["Frames"] = {
               desc = L["Show absorbs that you apply."],
               get = get2,
               set = set2,
+              disabled = OnEventSources,
             },
             enableOverhealing = {
               order = 34,
@@ -3644,7 +3639,7 @@ addon.options.args["Frames"] = {
               desc = L["Displays overhealing."],
               get = get2,
               set = set2,
-              disabled = isFrameItemDisabled,
+              disabled = function(info) return OnEventSources() or isFrameItemDisabled(info) end,
             },
             enableOverhealingSubtraction  = {
               order = 35,
@@ -3654,7 +3649,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing
               end,
             },
@@ -3673,7 +3668,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing
               end,
             },
@@ -3685,7 +3680,7 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing or
                   not x.db.profile.frames.outgoing.enableOverhealingFormat
               end,
@@ -3698,7 +3693,7 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing or
                   not x.db.profile.frames.outgoing.enableOverhealingFormat
               end,
@@ -3770,7 +3765,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Frame"],
           args = {
-            foreverNote = ForeverNote(0.5, L["outgoing damage and healing lines are not produced on this client: the combat log is closed to addons, and the attribution that could be guessed from other events is not exact. Blizzard's own numbers over the target still work (Floating Combat Text page). The icon, name and content settings below are disabled."]),
+            foreverNote = ForeverNote(0.5, L["the combat log is closed to addons on this client, so an outgoing hit counts as yours when one of your own actions explains it the moment it lands: your swing or instant spell (the hit that comes with it, even when others hit the same target at that moment), your projectile (the hit of its school that arrives when its flight time says, learnt from your last bolt at that target), a tick of your DoT or HoT, your channel, a seal or poison proc, your damage shield, your pet's ability. Your pet's swings and your fire totem's strikes are told by their steady beat (alone at once, in a group once the beat is found). The first bolt at a new target can show a moment late. Amounts are secret values and cannot be added up: a hit the merger would merge is shown on its own, in the merged format, and nothing is filtered by size. Absorbs, overhealing, names and the Kill Command swap are not available."]),
             frameSettings = {
               type = 'description',
               order = 0,
@@ -4149,7 +4144,7 @@ addon.options.args["Frames"] = {
         },
 
         names = {
-          disabled = NoOutgoing,
+          disabled = OnEventSources,
           order = 50,
           type = 'group',
           name = L["Names"],

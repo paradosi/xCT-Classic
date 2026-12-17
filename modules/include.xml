@@ -3,6 +3,8 @@
   <Script file="frames.lua"/>
   <Script file="combattext.lua"/>
   <Script file="sources.lua"/>
+  <Script file="forever_spells.lua"/>
+  <Script file="outgoing.lua"/>
   <Script file="options.lua"/>
   <Script file="grid.lua"/>
 </Ui>
