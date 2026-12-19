@@ -12,12 +12,15 @@
      reach addons on the release client.
 
      So a hit counts as the player's when one of their own actions explains it
-     on the frame it lands: their swing (PLAYER_SWING) or instant spell
+     on the frame it lands: their swing (PLAYER_SWING, whose result the client
+     may show only with the strike, up to 2 s later) or instant spell
      (UNIT_SPELLCAST_SUCCEEDED), paired with the hit next to the event, their
      projectile (the hit arriving when its speed and the distance its last bolt
      at that unit flew say), the further hits of an area or chain spell, a tick
      on the beat of their DoT or HoT, their channel, a proc riding on their
-     swing, their damage shield answering a blow, their pet's ability, their
+     swing (seals once per weapon hit and the copies Unsealed Wrath stores,
+     Reckoning's stored extra attacks), their drain healing them, their
+     damage shield answering a blow, their pet's ability, their
      pet's swings and their fire totem's strikes on their beat. The spell for the icon comes from
      the same match and the spell table in forever_spells.lua.
      Should combat log lines reach addons after all, they are paired with the
@@ -46,6 +49,12 @@ local DIRECT_DMG, PERIODIC_DMG, DIRECT_HEAL, PERIODIC_HEAL = 1, 2, 4, 8
 local LINGER, PERIODIC_ANY, WEAPON_SCHOOL, LINGER_HEAL = 16, 32, 64, 128
 local ANY_PERIODIC_DMG = PERIODIC_DMG + PERIODIC_ANY
 local AREA = 256 -- hits several units at once or in a chain
+local SEAL = 512  -- a paladin seal: only one is up at a time
+local CAST_STRIKE = 1024 -- a seal whose strike is a spell with a cast event of its own (Seal of Command)
+local PROC = 2048 -- that strike: a spell that only ever comes as a proc
+local TWIST = 0.2 -- a swing of the moment a new seal replaces the last may still carry the last
+local SWING_WAIT = 2.4 -- a swing's result comes this long after its swing event at most (shown with the strike)
+local RECKONING = { 20177, 20179, 20180, 20181, 20182 } -- talent ranks: extra attacks from blocks and crits
 
 local SPELL_ATTACK, SPELL_AUTOSHOT = 6603, 75
 local SWING_RANGED = Enum and Enum.PlayerSwingType and Enum.PlayerSwingType.Ranged or 2
@@ -86,7 +95,23 @@ local function Active() return x.db ~= nil and x.eventSourcesEnabled end
 -- What arrived this session, for /xctout; kept in the saved variables
 local diag = { units = {}, lines = 0, sources = {}, frames = 0, withLines = 0, withHits = 0, both = 0,
   claimed = 0, swings = 0, colors = {}, others = 0, secretPayload = 0, filterOff = 0, votes = 0, flags = {},
-  own = 0, petSwings = 0 }
+  own = 0, petSwings = 0, swingHits = 0, swingLost = 0, sealLate = 0, extra = 0, swingLate = 0,
+  echoStrikes = 0, procMisses = 0 }
+
+-- Whether the player knows a spell or talent (passive talents are not in the spellbook)
+local function Knows(id)
+  local ok, yes
+  if IsPlayerSpell then
+    ok, yes = pcall(IsPlayerSpell, id)
+    if ok and not issecretvalue(yes) and yes == true then return true end
+  end
+  local known = C_SpellBook and C_SpellBook.IsSpellKnown
+  if known then
+    ok, yes = pcall(known, id)
+    if ok and not issecretvalue(yes) and yes == true then return true end
+  end
+  return false
+end
 
 -- =====================================================
 -- Spell table (forever_spells.lua), read on demand
@@ -134,6 +159,10 @@ end
 local casts = {}        -- own casts, oldest first: { id, t, d, hits, first, app }
 local applications = {} -- [spellID] = { d = data, { t = tick anchor, expires, onHit } ... }
 local lingers = {}      -- [spellID] = { d = data, expires } (seals, shields, imbues)
+-- Paladin seals: the one up, striking or not ({ id, d, expires }), the strikes a swing
+-- brings until untilT (left: [seal id] = { n, e, d, t, echo }), and the copies Unsealed
+-- Wrath stored (stored: [echo aura] = { n, t, id, d }; aura and rule from forever_spells.lua)
+local seals = { up = nil, untilT = 0, left = {}, stored = {}, aura = nil, rule = nil }
 local weaponProcs = {}  -- { spell, school, flags } per temporary weapon enchant
 local channel           -- { id, d, ends }
 local petCast           -- the pet's last cast: { id, t, used }
@@ -218,9 +247,15 @@ local function OnOwnCast(id, now)
   end
 
   local flags = d.flags
+  if band(flags, SEAL) ~= 0 then
+    for lid, l in pairs(lingers) do
+      if lid ~= id and band(l.d.flags, SEAL) ~= 0 and l.expires > now + TWIST then l.expires = now + TWIST end
+    end
+    seals.up = { id = id, d = d, expires = now + (d.duration > 0 and d.duration + 1 or 3600) }
+  end
   if band(flags, LINGER + LINGER_HEAL) ~= 0 then
     -- Seals and shields last their duration, weapon imbues and poisons until replaced
-    lingers[id] = { d = d, expires = now + (d.duration > 0 and d.duration + 1 or 3600) }
+    lingers[id] = { d = d, expires = now + (d.duration > 0 and d.duration + 1 or 3600), t = now }
   elseif d.duration > 0 and band(flags, PERIODIC_DMG + PERIODIC_HEAL + PERIODIC_ANY) ~= 0 then
     -- A spell that also hits directly (Fireball, Moonfire, Regrowth) starts ticking
     -- from its impact, which Consume() records.
@@ -311,8 +346,9 @@ local function AnyPeriodic(school, now, mask)
 end
 
 -- A lasting proc source: seal, shield, imbue, poison. Returns id, isPeriodic.
-local function Linger(school, now, heal, swingFrame)
-  local direct, periodic
+-- struck: a blow on you without a swing of yours, which a seal never answers.
+local function Linger(school, now, heal, swingFrame, struck)
+  local direct, periodic, seal
   for id, l in pairs(lingers) do
     if now > l.expires then
       lingers[id] = nil
@@ -325,10 +361,17 @@ local function Linger(school, now, heal, swingFrame)
         fits = band(flags, LINGER) ~= 0 and band(flags, LINGER_HEAL) == 0
       end
       if fits and SchoolMatch(l.d, school) then
-        if band(flags, PERIODIC_DMG) ~= 0 then periodic = periodic or id else direct = direct or id end
+        if band(flags, SEAL) ~= 0 then
+          if not struck then seal = id end
+        elseif band(flags, PERIODIC_DMG) ~= 0 then
+          periodic = periodic or id
+        else
+          direct = direct or id
+        end
       end
     end
   end
+  direct = seal or direct
   if not heal then
     for i = 1, #weaponProcs do
       local w = weaponProcs[i]
@@ -351,8 +394,8 @@ local function Linger(school, now, heal, swingFrame)
 end
 
 -- The lasting proc source of the school that hits periodically (poisons) or directly
-local function LingerOf(school, now, heal, periodic)
-  local id, isPeriodic = Linger(school, now, heal, not periodic)
+local function LingerOf(school, now, heal, periodic, struck)
+  local id, isPeriodic = Linger(school, now, heal, not periodic, struck)
   if id and isPeriodic == periodic then return id end
 end
 
@@ -397,7 +440,7 @@ local function PickDamage(school, now, ctx, periodic)
     if tick then return tick, true end
   elseif ctx.struck and not ctx.swingFrame then
     -- Struck without swinging: a damage shield answers (Thorns, Retribution Aura)
-    local shield = LingerOf(school, now, false, false)
+    local shield = LingerOf(school, now, false, false, true)
     if shield then return shield, false end
   end
   if cast then return Consume(cast, now), false end
@@ -419,7 +462,7 @@ local function PickDamage(school, now, ctx, periodic)
     local linger = LingerOf(school, now, false, false)
     if linger then return linger, false end
   else
-    local linger, lingerPeriodic = Linger(school, now, false, ctx.swingFrame)
+    local linger, lingerPeriodic = Linger(school, now, false, ctx.swingFrame, ctx.struck and not ctx.swingFrame)
     local anyPeriodic = AnyPeriodic(school, now, ANY_PERIODIC_DMG)
     if linger and (ctx.swingFrame or not anyPeriodic) then return linger, lingerPeriodic end
     if anyPeriodic then return anyPeriodic, true end
@@ -496,11 +539,35 @@ local function ScanLingers(now)
     local id, expires = data.spellId, data.expirationTime
     if not issecretvalue(id) and type(id) == "number" then
       local d = SpellData(id)
-      if d and band(d.flags, LINGER + LINGER_HEAL) ~= 0 then
+      if d and band(d.flags, LINGER + LINGER_HEAL + SEAL) ~= 0 then
         if issecretvalue(expires) or type(expires) ~= "number" or expires <= 0 then expires = now + 3600 end
-        lingers[id] = { d = d, expires = expires + 1 }
+        if band(d.flags, LINGER + LINGER_HEAL) ~= 0 then lingers[id] = { d = d, expires = expires + 1 } end
+        if band(d.flags, SEAL) ~= 0 then seals.up = { id = id, d = d, expires = expires + 1 } end
       end
     end
+  end
+end
+
+-- Racial passives that strike on their own (Touch of the Grave) count once known; dropped
+-- only when the spellbook changes (right after a loading screen it may not answer yet)
+local function ScanPassives(prune)
+  local list = addon.foreverPassiveProcs
+  if type(list) ~= "string" then return end
+  for id in list:gmatch("%d+") do
+    id = tonumber(id)
+    local d = SpellData(id)
+    if d and Knows(id) then
+      lingers[id] = lingers[id] or { d = d, expires = math.huge, t = 0, passive = true }
+    elseif prune then
+      lingers[id] = nil
+    end
+  end
+end
+
+-- A passive drain of the player's of the school (it heals them in the same moment)
+local function PassiveProc(school, now)
+  for id, l in pairs(lingers) do
+    if l.passive and now <= l.expires and SchoolMatch(l.d, school) then return id end
   end
 end
 
@@ -982,6 +1049,15 @@ ticker:SetScript("OnUpdate", function(self)
   if bucketSize == 0 and #inFlight == 0 then self:Hide() end
 end)
 
+-- false: certainly another unit; true/nil: the same or unknown
+local function SameUnit(a, b)
+  if a == b then return true end
+  if PLATE[a] and PLATE[b] then return false end
+  local ok, same = pcall(UnitIsUnit, a, b)
+  if not ok or issecretvalue(same) or same == nil then return nil end
+  return same
+end
+
 local function OnUnitCombat(unit, event, flag, amount, school)
   if not Active() then return end
   local kind = not issecretvalue(unit) and type(unit) == "string" and (unit:match("^%a+") or unit) or "secret"
@@ -995,6 +1071,16 @@ local function OnUnitCombat(unit, event, flag, amount, school)
   diag.flags[fkey] = (diag.flags[fkey] or 0) + 1
   local e = Entry(GetTime())
   e.kind, e.unit, e.event, e.flag, e.school, e.amount = "U", unit, event, flag or "", tonumber(school) or 0, amount
+  -- What a token points at is sure only now: once a killing blow lands, the unit's
+  -- tokens go elsewhere before the frame is resolved
+  local prev = bucketSize > 1 and bucket[bucketSize - 1] or nil
+  e.same = nil
+  if prev and prev.kind == "U" and prev.event == e.event and prev.flag == e.flag and prev.school == e.school then
+    e.same = SameUnit(prev.unit, unit)
+  end
+  local ok, canAttack = pcall(UnitCanAttack, "player", unit)
+  e.canAttack = nil
+  if ok and not issecretvalue(canAttack) and type(canAttack) == "boolean" then e.canAttack = canAttack end
 end
 
 local function OnCombatLogMessage(_, r, g, b, order)
@@ -1038,7 +1124,8 @@ local function NewItem(kind)
   it.nunits = 0
   it.kill = false
   it.amount = nil
-  it.line, it.source, it.periodic, it.swing, it.ranged, it.cast = nil, nil, nil, nil, nil, nil
+  it.line, it.source, it.periodic, it.swing, it.ranged, it.cast, it.pick = nil, nil, nil, nil, nil, nil, nil
+  it.canAttack, it.late = nil, nil
   return it
 end
 
@@ -1050,36 +1137,27 @@ local function HasUnit(it, unit)
   return false
 end
 
--- false: certainly another unit; true/nil: the same or unknown
-local function SameUnit(a, b)
-  if a == b then return true end
-  if PLATE[a] and PLATE[b] then return false end
-  local ok, same = pcall(UnitIsUnit, a, b)
-  if not ok or issecretvalue(same) or same == nil then return nil end
-  return same
-end
-
--- Whether unit is certainly not the unit of group g: a token g already has (a second
--- hit), a second nameplate, or a unit the client says is another one. Where units
--- cannot be compared (instances) only the tokens tell.
-local function Distinct(g, unit)
-  local units = g.units
+-- Whether the copy e is of another hit than group g: a token g already has (a second
+-- hit), a second nameplate, or a unit that was another one than the copy before it when
+-- the copies came. Where units cannot be compared (instances) only the tokens tell.
+local function Distinct(g, e)
+  if e.same == false then return true end
+  local unit, units = e.unit, g.units
   for i = 1, g.nunits do
     local u = units[i]
-    if u == unit or SameUnit(u, unit) == false then return true end
+    if u == unit or (PLATE[u] and PLATE[unit]) then return true end
   end
   return false
 end
 
--- true: friendly, false: hostile, nil: unknown
+-- true: friendly, false: hostile, nil: unknown (as the unit was when it was hit)
 local function Friendliness(it)
   local units = it.units
   for i = 1, it.nunits do
     if FRIENDLY[units[i]] then return true end
   end
-  local ok, canAttack = pcall(UnitCanAttack, "player", units[1])
-  if not ok or issecretvalue(canAttack) or canAttack == nil then return nil end
-  return not canAttack
+  if it.canAttack == nil then return nil end
+  return not it.canAttack
 end
 
 local function Classify(it, meleeSwings, missesLogged)
@@ -1113,7 +1191,188 @@ local function Neighbor(i, step)
   return nil
 end
 
-local ctx = { melee = 0, ranged = 0, swingFrame = false, struck = false }
+local ctx = { melee = 0, ranged = 0, swingFrame = false, struck = false, castFrame = false, selfHeal = false }
+-- Reckoning's extra attacks come without a swing event of their own
+local extra = { blows = 0 }
+-- Swing events whose result has not come yet
+local pendingSwings = {}
+-- What the trace notes for this frame
+local notes = {}
+
+-- Each seal up when a weapon hit lands strikes once for it, in its frame or a moment later
+-- (n), and so does each copy of another seal Unsealed Wrath stored (e)
+local SealHits, SealStrike, SealSpent
+do
+  local function EchoRule()
+    if seals.rule == nil then
+      seals.rule, seals.aura = false, {}
+      local list, rule = addon.foreverSealEchoes, addon.foreverSealEchoRule
+      if type(list) == "string" and type(rule) == "string" then
+        for sid, aura in list:gmatch("(%d+):(%d+)") do seals.aura[tonumber(sid)] = tonumber(aura) end
+        local talent, stacks, secs = rule:match("^(%d+):(%d+):(%d+)$")
+        if talent then seals.rule = { talent = tonumber(talent), stacks = tonumber(stacks), secs = tonumber(secs) } end
+      end
+    end
+    return seals.rule or nil
+  end
+
+  -- Unsealed Wrath: each melee attack stores a copy of the seal it carries; one with another
+  -- seal lets every stored copy strike once more (a copy of a seal that strikes by chance,
+  -- such as Seal of Command, may not), which uses them all up
+  local function Echoes(now, left, hits)
+    local rule = EchoRule()
+    diag.echo = rule ~= nil and Knows(rule.talent)
+    local cur = seals.up and now <= seals.up.expires and seals.up or nil
+    if not (diag.echo and cur) then return end
+    local stored, mine = seals.stored, seals.aura[cur.id]
+    for aura, e in pairs(stored) do
+      if now - e.t > rule.secs then
+        stored[aura] = nil
+      elseif aura ~= mine and e.n > 0 and band(e.d.flags, LINGER) ~= 0 then
+        local slot = left[e.id]
+        if not slot then
+          slot = { n = 0, e = 0, d = e.d, t = e.t }
+          left[e.id] = slot
+        end
+        slot.e, slot.echo = slot.e + e.n, aura
+      end
+    end
+    if mine then
+      local e = stored[mine]
+      if not e then
+        e = { n = 0 }
+        stored[mine] = e
+      end
+      e.n, e.t, e.id, e.d = math.min(rule.stacks, e.n + hits), now, cur.id, cur.d
+    end
+  end
+
+  -- A strike of the seal, or of a stored copy (the attack used them all up)
+  local function Take(s, copyOnly)
+    if s.n > 0 and not copyOnly then
+      s.n = s.n - 1
+      return
+    end
+    s.e = s.e - 1
+    diag.echoStrikes = diag.echoStrikes + 1
+    local e = s.echo and seals.stored[s.echo]
+    if e then e.n = 0 end
+  end
+
+  function SealHits(now, hits)
+    local left = seals.left
+    wipe(left)
+    for lid, l in pairs(lingers) do
+      local f = l.d.flags
+      if band(f, SEAL) ~= 0 and band(f, LINGER) ~= 0 and now <= l.expires then
+        left[lid] = { n = hits, e = 0, d = l.d, t = l.t or 0 }
+      end
+    end
+    if hits > 0 then Echoes(now, left, hits) end
+    seals.untilT = now + 0.5
+    for lid, s in pairs(left) do
+      notes[#notes + 1] = "B" .. lid .. "x" .. s.n .. (s.e > 0 and ("+" .. s.e) or "")
+    end
+  end
+
+  -- The newest seal first. A seal whose strike comes with a cast event of its own (Seal of
+  -- Command) takes a hit without one last, and only for a stored copy.
+  function SealStrike(school, now)
+    if now > seals.untilT then return nil end
+    local best, bestPlain, bestT
+    for lid, s in pairs(seals.left) do
+      local plain = band(s.d.flags, CAST_STRIKE) == 0
+      if (plain and s.n + s.e or s.e) > 0 and SchoolMatch(s.d, school)
+          and (not best or (plain and not bestPlain) or (plain == bestPlain and s.t > bestT)) then
+        best, bestPlain, bestT = lid, plain, s.t
+      end
+    end
+    if best then
+      Take(seals.left[best], not bestPlain)
+      return best
+    end
+  end
+
+  -- A seal's proc that came with its own cast event (Seal of Command) uses up that seal's
+  -- strike, or a stored copy's
+  function SealSpent(id)
+    local name = C_Spell.GetSpellName(id)
+    if issecretvalue(name) or type(name) ~= "string" then return end
+    for lid, s in pairs(seals.left) do
+      local other = C_Spell.GetSpellName(lid)
+      if s.n + s.e > 0 and not issecretvalue(other) and other == name then
+        Take(s)
+        return
+      end
+    end
+  end
+end
+
+-- How long after its swing event a swing's result comes (the client shows it with the
+-- strike of the swing), learnt per character in 0.05 s steps from swings with one result
+-- in sight
+local DelayHist
+do
+  local charKey
+  function DelayHist(create)
+    local cal = Calibration()
+    if not cal then return nil end
+    local all = cal.SWINGDELAY
+    if type(all) ~= "table" or type(all.n) == "number" then
+      if not create then return nil end
+      all = {}
+      cal.SWINGDELAY = all
+    end
+    if not charKey then
+      local ok, guid = pcall(UnitGUID, "player")
+      charKey = ok and not issecretvalue(guid) and type(guid) == "string" and guid or "player"
+    end
+    local h = all[charKey]
+    if type(h) ~= "table" then
+      if not create then return nil end
+      h = { n = 0 }
+      all[charKey] = h
+    end
+    return h
+  end
+end
+
+local function DelayVote(d)
+  local h = DelayHist(true)
+  if not h then return end
+  local bin = floor(d / 0.05)
+  h[bin] = (h[bin] or 0) + 1
+  h.n = (h.n or 0) + 1
+  if h.n > 300 then
+    for k, v in pairs(h) do h[k] = floor(v / 2) end
+  end
+end
+
+local function DelayFits(d)
+  local h = DelayHist(false)
+  if not h or (h.n or 0) < 12 then return true end
+  local bin = floor(d / 0.05)
+  return (h[bin - 1] or 0) + (h[bin] or 0) + (h[bin + 1] or 0) >= 2
+end
+
+-- Whether this character's swing results come only with the strike, well after the swing
+-- event (as learnt): then another melee's hit next to the swing event is not theirs
+local function LateResults()
+  local h = DelayHist(false)
+  if not h or (h.n or 0) < 12 then return false end
+  local late = 0
+  for bin, c in pairs(h) do
+    if type(bin) == "number" and bin >= 4 then late = late + c end
+  end
+  return late >= h.n * 0.75
+end
+
+local function HasReckoning()
+  for _, id in ipairs(RECKONING) do
+    if Knows(id) then return true end
+  end
+  return false
+end
 
 local function MissTypeOf(it)
   return MISS_EVENTS[it.event] and it.event or WOUND_FULL[it.flag] or "MISS"
@@ -1183,6 +1442,7 @@ local function TargetMisses(now)
         local cast = CastThisFrame(now)
         if cast then
           it.claimed = true
+          if ctx.swingFrame then diag.procMisses = diag.procMisses + 1 end
           MissLine(missType, "SPELL", Consume(cast, now))
         end
       end
@@ -1231,21 +1491,6 @@ end
 
 -- The candidate next to the event at index i, on its learnt side (either side, the
 -- following one first, while not known). Another event of the player's ends the search.
-local function Adjacent(i, side, test)
-  local function scan(from, to, step)
-    for j = from, to, step do
-      local it = items[j]
-      if it.kind == "S" or it.kind == "K" then return nil end
-      if test(it) then return it, j end
-    end
-  end
-  if side == "b" then return scan(i - 1, 1, -1) end
-  if side == "a" then return scan(i + 1, itemCount, 1) end
-  local it, j = scan(i + 1, itemCount, 1)
-  if it then return it, j end
-  return scan(i - 1, 1, -1)
-end
-
 local function CountWhere(test)
   local n, idx = 0, nil
   for j = 1, itemCount do
@@ -1283,6 +1528,38 @@ end
 
 -- More than one same-school hit on the target while a spell of the player's is in flight:
 -- the projectile could be either, so neither is taken for it
+-- The hit next to an event is the event's, unless an event in between could claim it
+local function Claims(ev)
+  if ev.pick then return nil end
+  if ev.kind == "S" then return SwingCandidate end
+  local cast = ev.cast
+  if ev.kind == "K" and cast and cast.d and not cast.flight and band(cast.d.flags, DIRECT_DMG + DIRECT_HEAL) ~= 0 then
+    return CastCandidate(cast)
+  end
+end
+
+local function Adjacent(i, side, test)
+  local function scan(from, to, step)
+    local between = {}
+    for j = from, to, step do
+      local it = items[j]
+      if it.kind == "S" or it.kind == "K" then
+        between[#between + 1] = Claims(it)
+      elseif test(it) then
+        for k = 1, #between do
+          if between[k](it) then return nil end
+        end
+        return it, j
+      end
+    end
+  end
+  if side == "b" then return scan(i - 1, 1, -1) end
+  if side == "a" then return scan(i + 1, itemCount, 1) end
+  local it, j = scan(i + 1, itemCount, 1)
+  if it then return it, j end
+  return scan(i - 1, 1, -1)
+end
+
 local function InFlightClash(it, now)
   local n = 0
   for j = 1, itemCount do
@@ -1299,7 +1576,11 @@ end
 local function ExplainDamage(it, now)
   local school, onTarget = it.school, it.isTarget
   if it.swing then return true, it.swing, false end
-  if it.cast then return true, Consume(it.cast, now), false end
+  if it.cast then
+    local id = Consume(it.cast, now)
+    if now <= seals.untilT then SealSpent(id) end
+    return true, id, false
+  end
   local cast = PendingCast(school, now, DIRECT_DMG, 3, true)
   if cast and now - cast.t < 0.25 and PosOf("CASTPOS") == nil and (cast.hits == 0 or FurtherHit(cast)) then
     return true, Consume(cast, now), false
@@ -1315,9 +1596,21 @@ local function ExplainDamage(it, now)
       and band(channel.d.flags, DIRECT_DMG + ANY_PERIODIC_DMG) ~= 0 then
     return true, channel.id, band(channel.d.flags, DIRECT_DMG) == 0
   end
-  if onTarget and (ctx.swingFrame or ctx.struck) then
-    local proc = LingerOf(school, now, false, false)
-    if proc then return true, proc, false end
+  if onTarget then
+    local seal = SealStrike(school, now)
+    if seal then
+      if not ctx.swingFrame then diag.sealLate = diag.sealLate + 1 end
+      return true, seal, false
+    end
+    if ctx.swingFrame or ctx.struck or ctx.castFrame then
+      local proc = LingerOf(school, now, false, false, true)
+      if proc then return true, proc, false end
+    end
+    -- A drain of theirs that went off by itself (Touch of the Grave): it heals them at once
+    if ctx.selfHeal then
+      local drain = PassiveProc(school, now)
+      if drain then return true, drain, false end
+    end
   end
   local c = petCast
   if c and not c.used and (it.isPetTarget or onTarget) and now - c.t <= (school == 1 and 0.3 or 1.5) then
@@ -1572,47 +1865,221 @@ local function TotemStrikes(now)
   end
 end
 
+-- The last frames of the player's own actions and of hits on the target left unclaimed, for
+-- /reload and a look at the saved variables: S swing, K<id> cast, then t/p/f/o (target, you,
+-- friendly, other) event:flag:school, * when claimed, ~<s> a swing's result that long after
+-- its swing, B<seal>x<strikes>+<stored copies> the seal strikes a swing brings. No amounts.
+local function Trace(now)
+  local worth = #notes > 0
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "S" or it.kind == "K"
+        or (it.kind == "G" and it.isTarget and not it.heal and (not it.claimed or it.late)) then
+      worth = true
+    end
+  end
+  local cal = worth and Calibration()
+  if not cal then return end
+  local parts = { sformat("%.3f", now) }
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "S" then
+      parts[#parts + 1] = it.ranged and "SR" or "S"
+    elseif it.kind == "K" then
+      parts[#parts + 1] = "K" .. tostring(it.cast and it.cast.id)
+    elseif it.kind == "G" then
+      local where = it.isTarget and "t" or (HasUnit(it, "player") and "p") or (it.friendly and "f") or "o"
+      parts[#parts + 1] = (it.claimed and "*" or "") .. where .. ":" .. it.event .. ":" .. it.flag .. ":" .. it.school
+        .. (it.late and sformat("~%.2f", it.late) or "")
+    end
+  end
+  for i = 1, #notes do parts[#parts + 1] = notes[i] end
+  local ring = type(cal.trace) == "table" and cal.trace or {}
+  cal.trace = ring
+  ring[#ring + 1] = table.concat(parts, " ")
+  while #ring > 120 do tremove(ring, 1) end
+end
+
 local function OwnActions(now, melee, ranged)
-  local struck = false
+  wipe(notes)
+  local struck, selfHeal = false, false
   for i = 1, itemCount do
     local it = items[i]
     if it.kind == "G" then
       Classify(it, melee, false)
       it.swing, it.cast = nil, nil
-      if it.event ~= "HEAL" and HasUnit(it, "player") then struck = true end
+      if HasUnit(it, "player") then
+        if it.event == "HEAL" then
+          -- a drain heals as a physical heal
+          if it.school == 1 then selfHeal = true end
+        else
+          struck = true
+          if it.flag == "CRITICAL" or it.flag == "BLOCK_REDUCED" or it.event == "BLOCK" or it.flag == "BLOCK" then
+            extra.blows = extra.blows + 1
+          end
+        end
+      end
     end
   end
 
+  -- Whether this frame shows the swing landed: a proc's cast event (a spell the player does
+  -- not know, such as Seal of Command's strike) or a hit of their seal, imbue or drain on the
+  -- target. A swing that landed did not also miss: a miss next to it is a proc's.
+  local function OnHitProc(school)
+    for _, l in pairs(lingers) do
+      if now <= l.expires and band(l.d.flags, LINGER) ~= 0 and (l.passive or band(l.d.flags, SEAL) ~= 0)
+          and SchoolMatch(l.d, school) then
+        return true
+      end
+    end
+    for i = 1, #weaponProcs do
+      if band(weaponProcs[i].school, school) ~= 0 then return true end
+    end
+    return false
+  end
+  local function LandedCandidate(it)
+    return SwingCandidate(it) and it.hit
+  end
+  local landed = false
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "K" then
+      local cast = it.cast
+      if cast and cast.d and band(cast.d.flags, DIRECT_DMG) ~= 0
+          and (band(cast.d.flags, PROC) ~= 0 or not Knows(cast.id)) then
+        landed = true
+      end
+    elseif it.kind == "G" and it.isTarget and it.hit and it.school ~= 1 and it.friendly ~= true
+        and OnHitProc(it.school) then
+      landed = true
+    end
+  end
+  local swingTest = landed and LandedCandidate or SwingCandidate
+  -- In a group, a character whose results come with the strike takes none next to its swing
+  -- event: that one is another melee's
+  local grouped = InGroup()
+  local noInFrame = grouped and LateResults()
+
   -- Each swing and instant spell of the player's takes the hit next to it
   local swingSide, castSide = PosOf("SWINGPOS"), PosOf("CASTPOS")
+  local function PairSwing(i)
+    if noInFrame then return nil end
+    local n, idx = CountWhere(swingTest)
+    local pick = Adjacent(i, swingSide, swingTest)
+    -- Now and then the hit comes on the other side of its swing
+    if not pick and swingSide and n == 1 then pick = Adjacent(i, nil, swingTest) end
+    if n == 1 and pick then PosVote("SWINGPOS", idx > i) end
+    return pick
+  end
   for i = 1, itemCount do
     local ev = items[i]
     if ev.kind == "S" then
-      local n, idx = CountWhere(SwingCandidate)
       local pick
       if ev.ranged then
+        local n = CountWhere(SwingCandidate)
         RangedVote(n > 0)
         local mode = RangedMode()
         if mode == "same" or (mode == nil and n == 1) then pick = Adjacent(i, swingSide, SwingCandidate) end
       else
-        pick = Adjacent(i, swingSide, SwingCandidate)
-        if n == 1 and pick then PosVote("SWINGPOS", idx > i) end
+        pick = PairSwing(i)
       end
       if pick then
+        ev.pick = pick
         pick.swing = ev.ranged and SPELL_AUTOSHOT or SPELL_ATTACK
         if ev.ranged then ranged = ranged - 1 else melee = melee - 1 end
       end
-    elseif ev.kind == "K" and ev.cast and ev.cast.d and band(ev.cast.d.flags, DIRECT_DMG + DIRECT_HEAL) ~= 0 then
+    elseif ev.kind == "K" and ev.cast and ev.cast.d and not ev.cast.flight
+        and band(ev.cast.d.flags, DIRECT_DMG + DIRECT_HEAL) ~= 0 then
       local test = CastCandidate(ev.cast)
       local n, idx = CountWhere(test)
       local pick = Adjacent(i, castSide, test)
       if n == 1 and pick then PosVote("CASTPOS", idx > i) end
-      if pick then pick.cast = ev.cast end
+      if pick then
+        ev.pick = pick
+        pick.cast = ev.cast
+      end
+    end
+  end
+  -- Swings in a row before their hits: once the nearer ones have theirs, the rest pair too
+  local swings, waiting, missed, castHere, seen = 0, 0, 0, false, false
+  for i = 1, itemCount do
+    local ev = items[i]
+    if ev.kind == "K" then castHere = true end
+    if ev.kind == "S" and not ev.ranged then
+      swings = swings + 1
+      if not ev.pick then
+        ev.pick = PairSwing(i)
+        if ev.pick then
+          ev.pick.swing = SPELL_ATTACK
+          melee = melee - 1
+        end
+      end
+      if ev.pick then
+        diag.swingHits = diag.swingHits + 1
+        if not ev.pick.hit then missed = missed + 1 end
+      else
+        waiting = waiting + 1
+      end
+    end
+  end
+  if waiting > 0 then seen = CountWhere(SwingCandidate) == 1 end
+
+  -- The seal strikes and other procs of a swing come with its swing event, its weapon hit
+  -- or miss only when the client shows the strike: 0.5 to 2 s later. Earlier swings take
+  -- this frame's weapon results; in a group only at a delay their results are seen at.
+  local p = 1
+  while p <= #pendingSwings do
+    local w = pendingSwings[p]
+    local d = now - w.t
+    if d > SWING_WAIT then
+      tremove(pendingSwings, p)
+      diag.swingLost = diag.swingLost + 1
+      -- none came later: the one next to its swing event was its result after all
+      if w.seen then DelayVote(0) end
+    else
+      local pick, n = nil, 0
+      for j = 1, itemCount do
+        if SwingCandidate(items[j]) then
+          n = n + 1
+          pick = pick or items[j]
+        end
+      end
+      if pick and (not grouped or DelayFits(d)) then
+        if n == 1 and #pendingSwings == 1 then DelayVote(d) end
+        tremove(pendingSwings, p)
+        pick.swing, pick.late = SPELL_ATTACK, d
+        diag.swingHits, diag.swingLate = diag.swingHits + 1, diag.swingLate + 1
+      else
+        p = p + 1
+      end
     end
   end
 
-  ctx.melee, ctx.ranged, ctx.struck = melee, ranged, struck
-  ctx.swingFrame = melee > 0 or ranged > 0
+  -- Reckoning stores an extra attack for a block or a crit you take (up to 4) and lets them
+  -- go with your next swing: as many more weapon results to wait for, and seal strikes
+  local extras, later = 0, 0
+  if swings > 0 then
+    diag.reckoning = HasReckoning()
+    extras = diag.reckoning and math.min(4, extra.blows) or 0
+    extra.blows = 0
+    diag.extra = diag.extra + extras
+    later = extras
+    for i = 1, itemCount do
+      local it = items[i]
+      if later > 0 and not noInFrame and swingTest(it) then
+        it.swing = SPELL_ATTACK
+        later = later - 1
+        if not it.hit then missed = missed + 1 end
+      end
+    end
+    -- A swing seen to miss strikes with no seal
+    SealHits(now, swings + extras - missed)
+  end
+  for _ = 1, waiting + later do pendingSwings[#pendingSwings + 1] = { t = now, seen = seen } end
+  melee = melee - waiting
+
+  ctx.melee, ctx.ranged, ctx.struck, ctx.castFrame, ctx.selfHeal = melee, ranged, struck, castHere, selfHeal
+  ctx.swingFrame = swings > 0 or ranged > 0
   for i = 1, itemCount do
     if items[i].swing == SPELL_ATTACK then ctx.swingFrame = true end
   end
@@ -1645,6 +2112,7 @@ local function OwnActions(now, melee, ranged)
   PetMelee(now)
   TotemStrikes(now)
   FinalizeFlights(now)
+  Trace(now)
 end
 
 -- Lines it takes before the combat log counts as reaching this addon
@@ -1666,12 +2134,13 @@ function Resolve()
     if kind == "U" then
       local g = last
       if not (g and g.kind == "G" and g.event == e.event and g.flag == e.flag and g.school == e.school
-          and not Distinct(g, e.unit)) then
+          and not Distinct(g, e)) then
         g = NewItem("G")
         g.event, g.flag, g.school, g.amount = e.event, e.flag, e.school, e.amount
       end
       g.nunits = g.nunits + 1
       g.units[g.nunits] = e.unit
+      if g.canAttack == nil then g.canAttack = e.canAttack end
       last = g
     elseif kind == "C" then
       last = NewItem("C")
@@ -1870,12 +2339,26 @@ local function OnEvent(_, event, ...)
     wipe(casts)
     wipe(applications)
     wipe(lingers)
-    channel, petCast, lastTotem = nil, nil, nil
+    wipe(seals.stored)
+    channel, petCast, lastTotem, seals.up = nil, nil, nil, nil
     wipe(inFlight)
+    wipe(pendingSwings)
     petMelee.next, petMelee.last = nil, nil
     wipe(petMelee.seen)
     ScanWeaponEnchants()
     ScanLingers(GetTime())
+    ScanPassives()
+    C_Timer.After(3, function() ScanPassives() end)
+    if cal then
+      local ok, _, class = pcall(UnitClass, "player")
+      local ring = type(cal.trace) == "table" and cal.trace or {}
+      cal.trace = ring
+      ring[#ring + 1] = sformat("== %.3f %s", GetTime(), ok and type(class) == "string" and class or "?")
+    end
+  elseif event == "SPELLS_CHANGED" then
+    ScanPassives(true)
+  elseif event == "PLAYER_REGEN_DISABLED" then
+    ScanPassives()
   end
 end
 
@@ -1902,6 +2385,8 @@ local function Register()
   driver:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_STOP", "player")
   driver:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
   driver:RegisterEvent("PLAYER_ENTERING_WORLD")
+  driver:RegisterEvent("SPELLS_CHANGED")
+  driver:RegisterEvent("PLAYER_REGEN_DISABLED")
   driver:RegisterEvent("PLAYER_TARGET_CHANGED")
   for _, f in ipairs(unitFrames) do
     f:UnregisterAllEvents()
@@ -1970,4 +2455,9 @@ SlashCmdList.XCTOUTGOING = function(msg)
   print(prefix, "lines:", diag.lines, table.concat(sources, " "), "colours:", table.concat(diag.colors, " "))
   print(prefix, "frames:", diag.frames, "with lines", diag.withLines, "with hits", diag.withHits, "both", diag.both,
     "claimed", diag.claimed, "own-action frames", diag.own, "others ignored", diag.others, "votes", diag.votes)
+  print(prefix, "swings with their hit", diag.swingHits, "of them later", diag.swingLate, "without", diag.swingLost,
+    "extra attacks", diag.extra,
+    "(Reckoning " .. (diag.reckoning and "known" or "not known") .. ")", "seal strikes after the swing", diag.sealLate)
+  print(prefix, "stored seal copies struck", diag.echoStrikes,
+    "(Unsealed Wrath " .. (diag.echo and "known" or "not known") .. ")", "proc misses next to a swing", diag.procMisses)
 end
