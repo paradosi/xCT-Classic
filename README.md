@@ -26,7 +26,7 @@ Search for "xCT+ TBC Classic" or install via your addon manager.
 2. Extract the `xCT+` folder to your AddOns directory:
    - Classic Era: `_classic_era_/Interface/AddOns/`
    - TBC Anniversary: `_anniversary_/Interface/AddOns/`
-   - WoW: Forever beta: `_classic_beta_/Interface/AddOns/` (loads `xCT+_Mainline.toc`)
+   - WoW: Forever: `_forever_/Interface/AddOns/` (loads `xCT+_Camelot.toc`)
 3. Type `/reload` in game
 
 ## Usage
