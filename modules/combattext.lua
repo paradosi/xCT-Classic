@@ -558,9 +558,9 @@ end
 function x.OnCombatTextEvent(self, event, ...)
   if event == "COMBAT_TEXT_UPDATE" then
     local subevent = ...
-    local arg2, arg3 = C_CombatText.GetCurrentEventInfo()
+    local arg2, arg3, arg4 = C_CombatText.GetCurrentEventInfo()
     if x.combat_events[subevent] then
-      x.combat_events[subevent](arg2, arg3)
+      x.combat_events[subevent](arg2, arg3, arg4)
     end
   else
     if x.events[event] then

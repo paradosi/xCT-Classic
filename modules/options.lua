@@ -195,8 +195,10 @@ local function ResolveCVarName(name)
       ok, info = pcall(C_CVar.GetCVarInfo, name)
       if ok and info ~= nil then resolved = name end
     end
-  else
-    resolved = name -- no C_CVar: every name in the list exists on that client
+  elseif GetCVar(name .. "_v2") ~= nil then
+    resolved = name .. "_v2"
+  elseif GetCVar(name) ~= nil then
+    resolved = name
   end
   cvarNameCache[name] = resolved
   return resolved or nil
@@ -2842,7 +2844,6 @@ addon.options.args["Frames"] = {
               set = set2,
             },
             showDispells = {
-              disabled = OnEventSources,
               order = 2,
               type = 'toggle',
               name = L["Dispell/Steal"],
@@ -3630,7 +3631,6 @@ addon.options.args["Frames"] = {
               desc = L["Show absorbs that you apply."],
               get = get2,
               set = set2,
-              disabled = OnEventSources,
             },
             enableOverhealing = {
               order = 34,
@@ -4732,7 +4732,6 @@ addon.options.args["Frames"] = {
         },
 
         icons = {
-          disabled = OnEventSources,
           order = 30,
           type = 'group',
           name = L["Icons"],
@@ -4839,7 +4838,6 @@ addon.options.args["Frames"] = {
         },
 
         names = {
-          disabled = OnEventSources,
           order = 50,
           type = 'group',
           name = L["Names"],
@@ -6295,7 +6293,6 @@ addon.options.args["Frames"] = {
               set = set2,
             },
             showPeriodicEnergyGains = {
-              disabled = OnEventSources,
               order = 2,
               type = 'toggle',
               name = L["Show Periodic Energy Gains"],
@@ -6628,7 +6625,6 @@ addon.options.args["Frames"] = {
         },
 
         icons = {
-          disabled = OnEventSources,
           order = 30,
           type = 'group',
           name = L["Icons"],

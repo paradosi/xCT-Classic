@@ -21,7 +21,8 @@
      swing (seals once per weapon hit and the copies Unsealed Wrath stores,
      Reckoning's stored extra attacks), their drain healing them, their
      damage shield answering a blow, their pet's ability, their
-     pet's swings and their fire totem's strikes on their beat. The spell for the icon comes from
+     pet's swings, their totem's strikes and pulses on their beat, and the
+     heals their damage brings their group (Vampiric Embrace). The spell for the icon comes from
      the same match and the spell table in forever_spells.lua.
      Should combat log lines reach addons after all, they are paired with the
      hits instead (the order is learnt and kept in the saved variables).
@@ -52,6 +53,7 @@ local AREA = 256 -- hits several units at once or in a chain
 local SEAL = 512  -- a paladin seal: only one is up at a time
 local CAST_STRIKE = 1024 -- a seal whose strike is a spell with a cast event of its own (Seal of Command)
 local PROC = 2048 -- that strike: a spell that only ever comes as a proc
+local GROUP_HEAL = 4096 -- a debuff whose damage heals the caster's group (Vampiric Embrace)
 local TWIST = 0.2 -- a swing of the moment a new seal replaces the last may still carry the last
 local SWING_WAIT = 2.4 -- a swing's result comes this long after its swing event at most (shown with the strike)
 local RECKONING = { 20177, 20179, 20180, 20181, 20182 } -- talent ranks: extra attacks from blocks and crits
@@ -253,6 +255,9 @@ local function OnOwnCast(id, now)
     end
     seals.up = { id = id, d = d, expires = now + (d.duration > 0 and d.duration + 1 or 3600) }
   end
+  if band(flags, GROUP_HEAL) ~= 0 then
+    lingers[id] = { d = d, id = id, expires = now + d.duration + 1, key = cast.key, groupHeal = true }
+  end
   if band(flags, LINGER + LINGER_HEAL) ~= 0 then
     -- Seals and shields last their duration, weapon imbues and poisons until replaced
     lingers[id] = { d = d, expires = now + (d.duration > 0 and d.duration + 1 or 3600), t = now }
@@ -360,7 +365,7 @@ local function Linger(school, now, heal, swingFrame, struck)
       else
         fits = band(flags, LINGER) ~= 0 and band(flags, LINGER_HEAL) == 0
       end
-      if fits and SchoolMatch(l.d, school) then
+      if fits and SchoolMatch(l.d, school) and not (l.passive and now - l.last < l.icd) then
         if band(flags, SEAL) ~= 0 then
           if not struck then seal = id end
         elseif band(flags, PERIODIC_DMG) ~= 0 then
@@ -553,21 +558,25 @@ end
 local function ScanPassives(prune)
   local list = addon.foreverPassiveProcs
   if type(list) ~= "string" then return end
-  for id in list:gmatch("%d+") do
+  for id, icd in list:gmatch("(%d+):?(%d*)") do
     id = tonumber(id)
     local d = SpellData(id)
     if d and Knows(id) then
-      lingers[id] = lingers[id] or { d = d, expires = math.huge, t = 0, passive = true }
+      lingers[id] = lingers[id] or { d = d, expires = math.huge, t = 0, passive = true, icd = tonumber(icd) or 0, last = -math.huge }
     elseif prune then
       lingers[id] = nil
     end
   end
 end
 
--- A passive drain of the player's of the school (it heals them in the same moment)
+-- A passive drain of the player's of the school (it heals them in the same moment), off its
+-- cooldown; the strike starts it
 local function PassiveProc(school, now)
   for id, l in pairs(lingers) do
-    if l.passive and now <= l.expires and SchoolMatch(l.d, school) then return id end
+    if l.passive and now <= l.expires and now - l.last >= l.icd and SchoolMatch(l.d, school) then
+      l.last = now
+      return id
+    end
   end
 end
 
@@ -1513,16 +1522,17 @@ local function SwingCandidate(it)
     and not it.heal and it.friendly ~= true
 end
 
+-- A heal on a friend for a healing spell, a hit on a foe for a damaging one; a spell that
+-- does either (Holy Shock, Penance) takes the one it brought
 local function CastCandidate(cast)
   local d = cast.d
-  local heal = band(d.flags, DIRECT_HEAL) ~= 0
+  local heals, hurts = band(d.flags, DIRECT_HEAL) ~= 0, band(d.flags, DIRECT_DMG) ~= 0
   return function(it)
     if it.kind ~= "G" or it.swing or it.cast then return false end
-    if heal then
-      if not it.heal or it.friendly == false then return false end
-      return SchoolMatch(d, it.school == 1 and 0 or it.school)
+    if it.heal then
+      return heals and it.friendly ~= false and SchoolMatch(d, it.school == 1 and 0 or it.school)
     end
-    return not it.heal and it.friendly ~= true and SchoolMatch(d, it.school)
+    return hurts and it.friendly ~= true and SchoolMatch(d, it.school)
   end
 end
 
@@ -1604,7 +1614,10 @@ local function ExplainDamage(it, now)
     end
     if ctx.swingFrame or ctx.struck or ctx.castFrame then
       local proc = LingerOf(school, now, false, false, true)
-      if proc then return true, proc, false end
+      if proc then
+        if lingers[proc] and lingers[proc].passive then lingers[proc].last = now end
+        return true, proc, false
+      end
     end
     -- A drain of theirs that went off by itself (Touch of the Grave): it heals them at once
     if ctx.selfHeal then
@@ -1622,7 +1635,10 @@ end
 
 local function ExplainHeal(it, now)
   local school = it.school == 1 and 0 or it.school
-  if it.cast then return true, Consume(it.cast, now), false end
+  if it.cast then
+    if channel and it.cast.id == channel.id then channel.healUnit = it.units[1] end
+    return true, Consume(it.cast, now), false
+  end
   local cast = PendingCast(school, now, DIRECT_HEAL, 2)
   if cast and now - cast.t < 0.25 and PosOf("CASTPOS") == nil and (cast.hits == 0 or FurtherHit(cast)) then
     return true, Consume(cast, now), false
@@ -1631,7 +1647,12 @@ local function ExplainHeal(it, now)
   if tick then return true, tick, true end
   if cast and FurtherHit(cast) then return true, Consume(cast, now), false end
   if channel and now <= channel.ends and channel.d and band(channel.d.flags, DIRECT_HEAL + PERIODIC_HEAL) ~= 0 then
-    return true, channel.id, band(channel.d.flags, DIRECT_HEAL) == 0
+    -- a channel on one friend (Penance) heals only that one
+    local one = band(channel.d.flags, AREA) == 0
+    if not (one and channel.healUnit and not HasUnit(it, channel.healUnit)) then
+      if one then channel.healUnit = channel.healUnit or it.units[1] end
+      return true, channel.id, band(channel.d.flags, DIRECT_HEAL) == 0
+    end
   end
   return false
 end
@@ -1790,77 +1811,149 @@ local function RangedVote(same)
   if v.same + v.none > 200 then v.same, v.none = floor(v.same / 2), floor(v.none / 2) end
 end
 
--- A fire totem's strikes: alone, every unexplained fire hit while one stands; in a group
--- only those on its beat. Magma Totem pulses every 2 s (its aura's period); Searing
--- Totem's bolts keep a beat of their own, found from four strikes evenly apart.
-local totemBeat = { next = nil, period = nil, last = nil, seen = {} }
-local totemNames = {}
+-- Totems. A fire totem's strikes: alone, every unexplained fire hit while one stands; in a
+-- group only those on its beat. A totem that pulses (Magma) does so on the period
+-- forever_spells.lua has for it; Searing Totem's bolts keep a beat of their own, found from
+-- four strikes evenly apart. A healing totem's pulse (Healing Stream) heals the group at
+-- once, on its beat from when it went up.
+local TotemStrikes
+do
+  local totemBeat = { next = nil, period = nil, last = nil, seen = {} }
+  local pulses        -- [summoning spell] = { spell, period, heal }
+  local healBeat = {} -- [totem slot] = { start, anchor }
 
-local function TotemPeriod(id)
-  local known = totemNames[id]
-  if known == nil then
-    local name = C_Spell.GetSpellName(id)
-    known = (not issecretvalue(name) and type(name) == "string" and name:find("Magma", 1, true)) and 2.0 or false
-    totemNames[id] = known
-  end
-  return known or nil
-end
-
-local function HasStrikeAt(t)
-  local seen = totemBeat.seen
-  for k = 1, #seen do
-    if abs(seen[k] - t) <= 0.12 then return true end
-  end
-  return false
-end
-
-local function TotemStrikes(now)
-  local id = TotemSpell(FIRE_TOTEM_SLOT or 1, now)
-  if not id then
-    totemBeat.next, totemBeat.period = nil, nil
-    wipe(totemBeat.seen)
-    return
-  end
-  local found = false
-  for i = 1, itemCount do
-    local it = items[i]
-    if it.kind == "G" and it.claimable and it.hit and not it.claimed and it.school == 4 then found = true end
-  end
-  if not found then return end
-
-  local onBeat = false
-  if totemBeat.next then
-    while totemBeat.next < now - 0.15 do totemBeat.next = totemBeat.next + totemBeat.period end
-    if now - (totemBeat.last or now) > 3 * totemBeat.period then
-      totemBeat.next, totemBeat.period = nil, nil
-    elseif abs(now - totemBeat.next) <= 0.15 then
-      onBeat = true
-    end
-  end
-  if not totemBeat.next then
-    local known = TotemPeriod(id)
-    if known then
-      if HasStrikeAt(now - known) then totemBeat.period, onBeat = known, true end
-    else
-      local seen = totemBeat.seen
-      for k = 1, #seen do
-        local period = now - seen[k]
-        if period >= 1.5 and period <= 3 and HasStrikeAt(now - 2 * period) and HasStrikeAt(now - 3 * period) then
-          totemBeat.period, onBeat = period, true
+  local function Pulse(id)
+    if not pulses then
+      pulses = {}
+      local list = addon.foreverTotemPulses
+      if type(list) == "string" then
+        for sid, spell, ms, kind in list:gmatch("(%d+):(%d+):(%d+):(%d+)") do
+          pulses[tonumber(sid)] = { spell = tonumber(spell), period = tonumber(ms) / 1000, heal = kind == "2" }
         end
       end
     end
-    local seen = totemBeat.seen
-    seen[#seen + 1] = now
-    if #seen > 12 then tremove(seen, 1) end
+    return pulses[id]
   end
-  if not onBeat and InGroup() then return end
-  if onBeat then totemBeat.next, totemBeat.last = now + totemBeat.period, now end
-  for i = 1, itemCount do
-    local it = items[i]
-    if it.kind == "G" and it.claimable and it.hit and not it.claimed and it.school == 4 then
-      it.claimed = true
-      DamageLine(it.amount, it.flag, it.school, id, false, "guardian")
+
+  local function HasStrikeAt(t)
+    local seen = totemBeat.seen
+    for k = 1, #seen do
+      if abs(seen[k] - t) <= 0.12 then return true end
+    end
+    return false
+  end
+
+  -- The heals of a healing totem's pulse: on its beat from when it went up, then from its
+  -- last pulse (closer)
+  local function TotemHeals(now)
+    for slot = 1, 4 do
+      local ok, have, _, start, _, _, _, id = pcall(GetTotemInfo, slot)
+      local pulse = ok and not issecretvalue(have) and have and not issecretvalue(id) and type(id) == "number"
+        and Pulse(id)
+      if not (pulse and pulse.heal and not issecretvalue(start) and type(start) == "number" and start > 0) then
+        healBeat[slot] = nil
+      else
+        local beat = healBeat[slot]
+        if not beat or beat.start ~= start then
+          beat = { start = start }
+          healBeat[slot] = beat
+        end
+        local from, slack = beat.anchor or start, beat.anchor and 0.1 or 0.25
+        local k = floor((now - from) / pulse.period + 0.5)
+        if k >= 1 and abs(now - from - k * pulse.period) <= slack then
+          local any = false
+          for i = 1, itemCount do
+            local it = items[i]
+            if it.kind == "G" and it.heal and it.claimable and not it.claimed and it.friendly == true then
+              it.claimed, any = true, true
+              diag.claimed = diag.claimed + 1
+              HealLine(it.amount, it.flag, pulse.spell, true)
+            end
+          end
+          if any then
+            beat.anchor = now
+            notes[#notes + 1] = "T" .. pulse.spell
+          end
+        end
+      end
+    end
+  end
+
+  function TotemStrikes(now)
+    TotemHeals(now)
+    local id = TotemSpell(FIRE_TOTEM_SLOT or 1, now)
+    if not id then
+      totemBeat.next, totemBeat.period = nil, nil
+      wipe(totemBeat.seen)
+      return
+    end
+    local found = false
+    for i = 1, itemCount do
+      local it = items[i]
+      if it.kind == "G" and it.claimable and it.hit and not it.claimed and it.school == 4 then found = true end
+    end
+    if not found then return end
+
+    local onBeat = false
+    if totemBeat.next then
+      while totemBeat.next < now - 0.15 do totemBeat.next = totemBeat.next + totemBeat.period end
+      if now - (totemBeat.last or now) > 3 * totemBeat.period then
+        totemBeat.next, totemBeat.period = nil, nil
+      elseif abs(now - totemBeat.next) <= 0.15 then
+        onBeat = true
+      end
+    end
+    if not totemBeat.next then
+      local pulse = Pulse(id)
+      local known = pulse and not pulse.heal and pulse.period
+      if known then
+        if HasStrikeAt(now - known) then totemBeat.period, onBeat = known, true end
+      else
+        local seen = totemBeat.seen
+        for k = 1, #seen do
+          local period = now - seen[k]
+          if period >= 1.5 and period <= 3 and HasStrikeAt(now - 2 * period) and HasStrikeAt(now - 3 * period) then
+            totemBeat.period, onBeat = period, true
+          end
+        end
+      end
+      local seen = totemBeat.seen
+      seen[#seen + 1] = now
+      if #seen > 12 then tremove(seen, 1) end
+    end
+    if not onBeat and InGroup() then return end
+    if onBeat then totemBeat.next, totemBeat.last = now + totemBeat.period, now end
+    for i = 1, itemCount do
+      local it = items[i]
+      if it.kind == "G" and it.claimable and it.hit and not it.claimed and it.school == 4 then
+        it.claimed = true
+        DamageLine(it.amount, it.flag, it.school, id, false, "guardian")
+      end
+    end
+  end
+end
+
+-- A debuff of the player's whose damage heals their group (Vampiric Embrace): when their hit
+-- of its school on that unit lands, the heals on friends of that moment are its own
+local function GroupHeals(now)
+  for _, l in pairs(lingers) do
+    if l.groupHeal and now <= l.expires then
+      local hit = false
+      for i = 1, itemCount do
+        local it = items[i]
+        if it.kind == "G" and it.claimed and it.hit and not it.heal and SchoolMatch(l.d, it.school)
+            and UnitKey(it) == l.key then
+          hit = true
+        end
+      end
+      for i = 1, itemCount do
+        local it = items[i]
+        if hit and it.kind == "G" and it.heal and it.claimable and not it.claimed and it.friendly == true then
+          it.claimed = true
+          diag.claimed = diag.claimed + 1
+          HealLine(it.amount, it.flag, l.id, false)
+        end
+      end
     end
   end
 end
@@ -1873,7 +1966,7 @@ local function Trace(now)
   local worth = #notes > 0
   for i = 1, itemCount do
     local it = items[i]
-    if it.kind == "S" or it.kind == "K"
+    if it.kind == "S" or it.kind == "K" or (it.kind == "G" and it.heal and it.claimed)
         or (it.kind == "G" and it.isTarget and not it.heal and (not it.claimed or it.late)) then
       worth = true
     end
@@ -1927,8 +2020,8 @@ local function OwnActions(now, melee, ranged)
   -- target. A swing that landed did not also miss: a miss next to it is a proc's.
   local function OnHitProc(school)
     for _, l in pairs(lingers) do
-      if now <= l.expires and band(l.d.flags, LINGER) ~= 0 and (l.passive or band(l.d.flags, SEAL) ~= 0)
-          and SchoolMatch(l.d, school) then
+      if now <= l.expires and band(l.d.flags, LINGER) ~= 0
+          and ((l.passive and now - l.last >= l.icd) or band(l.d.flags, SEAL) ~= 0) and SchoolMatch(l.d, school) then
         return true
       end
     end
@@ -2107,6 +2200,14 @@ local function OwnActions(now, melee, ranged)
     end
   end
   end
+  -- The moment of a strike of the player's on their target (sources.lua: kills on maps
+  -- that hide who killed)
+  if swings > 0 then addon.ownStrikeAt = now end
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "G" and it.claimed and it.hit and not it.heal and it.isTarget then addon.ownStrikeAt = now end
+  end
+  GroupHeals(now)
   FlightCandidates(now)
   TargetMisses(now)
   PetMelee(now)
