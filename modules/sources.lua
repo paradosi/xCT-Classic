@@ -10,8 +10,7 @@
      builds the same `args` tables the combat log parser used to build and
      hands them to the handlers in x.CombatEventHandlers, and it swaps the
      few x.combat_events entries whose COMBAT_TEXT_UPDATE payload is a
-     secret value on this engine. The full accounting of what each source
-     can and cannot supply is doc/forever-support.md (sections 4 and 5).
+     secret value on this engine.
 
      Sources, and what they feed:
        UNIT_COMBAT("player")          incoming damage, misses, heals, power
@@ -146,7 +145,7 @@ end
 -- =====================================================
 -- UNIT_COMBAT: incoming damage, misses, heals, power
 -- =====================================================
--- Vocabulary from Blizzard's CombatFeedback_OnCombatEvent and the probe (section 4.1):
+-- Vocabulary from Blizzard's CombatFeedback_OnCombatEvent:
 -- WOUND with amount > 0 is a hit (flags "", CRITICAL, CRUSHING, GLANCING, BLOCK_REDUCED);
 -- WOUND with amount 0 is a full absorb/block/resist by flag, else a miss; the named
 -- avoidance events carry no amount.
@@ -430,7 +429,7 @@ local function OnUnitCombat(unit, event, flag, amount, school)
 
   if issecretvalue(amount) then
     if event == "WOUND" then
-      -- Hit or miss by flag alone (doc/forever-support.md 4.1).
+      -- Hit or miss by flag alone
       if WOUND_HIT[flag] then
         SecretWound(flag, amount, school)
       else
@@ -476,7 +475,7 @@ local function OnUnitCombat(unit, event, flag, amount, school)
     -- No healer and no spell: the event carries neither. Attributing the heal to the
     -- player's own cast by timing (a SUCCEEDED within 0.3 s, a self-targeted SENT within
     -- 5 s) was dropped on 2026-10-02: it put a Frost Shock icon on a heal that landed just after one and
-    -- claimed other healers' heals as the player's own (doc/forever-support.md, 8.1).
+    -- claimed other healers' heals as the player's own.
     -- The line is the amount alone; "show only my heals" has nothing to test here.
     a.sourceController = "PLAYER"
     x.CombatEventHandlers.HealingIncoming(a)
@@ -513,8 +512,9 @@ end
 -- lays out one known by its id
 local function WithIcon(message, spellName, settings)
   local size = settings.iconsEnabled and settings.iconsSize or -1
-  local icon = size > 0 and SpellIcon(spellName)
-  if icon then
+  local icon
+  if size > 0 then icon = SpellIcon(spellName) end
+  if Has(icon) then
     if settings.fontJustify == "LEFT" then
       return sformat("|T%s:%d:%d:0:0:64:64:5:59:5:59|t %s", icon, size, size, message)
     end
@@ -620,7 +620,7 @@ local function DispelLine(name, spellId, buff)
   if not Active() or not ShowDispells() then return end
   local settings = x.db.profile.frames.general
   local message = sformat("%s: %s", DISPELLED, name)
-  if spellId then
+  if Has(spellId) then
     message = x:GetSpellTextureFormatted(spellId, message, settings.iconsEnabled and settings.iconsSize or -1,
       settings.spacerIconsEnabled, settings.fontJustify)
   else
@@ -656,7 +656,9 @@ function DispelCast(now, spellID)
   C_Timer.After(0.4, function()
     if d.named then return end
     local ok, hostile = pcall(UnitCanAttack, "player", "target")
-    DispelLine(C_Spell.GetSpellName(spellID) or UNKNOWN, spellID, ok and hostile == true)
+    local name = C_Spell.GetSpellName(spellID)
+    if not Has(name) then name = UNKNOWN end
+    DispelLine(name, spellID, ok and not issecretvalue(hostile) and hostile == true)
   end)
 end
 
@@ -807,15 +809,18 @@ local function RememberUnit(unit)
 end
 
 -- Restricted maps hide both GUIDs. A kill in the moment of a strike of the player's on
--- their target (outgoing.lua marks that moment), which is dead now, is theirs.
+-- their target (outgoing.lua marks that moment), which is dead now, is theirs. An AoE
+-- that also kills adds sends one PARTY_KILL each: the target dies once.
+local killedAt
 local function KillOfTarget(t)
   if not Active() or not ShowPartyKill() then return end
   local strike = addon.ownStrikeAt
-  if type(strike) ~= "number" or abs(strike - t) > 0.2 then return end
+  if type(strike) ~= "number" or abs(strike - t) > 0.2 or strike == killedAt then return end
   local ok, dead = pcall(UnitIsDead, "target")
   if not ok or issecretvalue(dead) or not dead then return end
   local ok2, hostile = pcall(UnitCanAttack, "player", "target")
   if not ok2 or issecretvalue(hostile) or not hostile then return end
+  killedAt = strike
   local name = UnitName("target")
   local a = NewArgs()
   a.event = "PARTY_KILL"
@@ -859,7 +864,7 @@ end
 -- =====================================================
 -- A hostile unit's UNIT_SPELLCAST_INTERRUPTED arrives with a secret spell id and a secret
 -- interrupter, in the same frame as the SUCCEEDED of the player's or their pet's
--- interrupt (section 4.4), in either order: that is the whole test. Every token of the
+-- interrupt, in either order: that is the whole test. Every token of the
 -- unit fires (target, focus, nameplate, boss), so a frame gets one line. The spell id
 -- still resolves to a (secret) name and icon for the line.
 local interrupted = { t = -1, spellID = nil, shown = -1 }
@@ -868,8 +873,11 @@ local function InterruptLine(spellID)
   local a = NewArgs()
   a.event = "SPELL_INTERRUPT"
   a.extraSpellId = spellID
-  a.extraSpellName = spellID ~= nil and C_Spell.GetSpellName(spellID) or nil
-  if a.extraSpellName == nil then a.extraSpellName = UNKNOWN end
+  a.extraSpellName = UNKNOWN
+  if Has(spellID) then
+    local name = C_Spell.GetSpellName(spellID)
+    if Has(name) then a.extraSpellName = name end
+  end
   x.CombatEventHandlers.InterruptedUnit(a)
 end
 

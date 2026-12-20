@@ -697,6 +697,7 @@ local function DamageLine(amount, flag, school, id, isDoT, source)
   local critical = WOUND_CRIT[flag] or false
   if not isSwing then TrackSpell(id) end
   if not outgoing.enableOutDmg then return end
+  if source == "pet" and not outgoing.enablePetDmg then return end
   if isDoT and not outgoing.enableDotDmg then return end
   if isSwing and not source then
     -- Same two checks, in the same order, as DamageOutgoing
@@ -789,6 +790,7 @@ local missArgs = setmetatable({}, { __index = {
 
 local function MissLine(missType, prefix, id, isPet)
   if _G["COMBAT_TEXT_" .. missType] == nil then return end
+  if isPet and not x.db.profile.frames.outgoing.enablePetDmg then return end
   wipe(missArgs)
   missArgs.missType = missType
   missArgs.prefix = prefix
@@ -2515,10 +2517,15 @@ do
   end
 end
 
--- /xctout: what the matcher knows; /xctout reset forgets the learnt order
+-- /xctout: what the matcher knows; /xctout reset forgets the learnt order. Only with
+-- the merger's debug option ("Show Spell IDs") on.
 SLASH_XCTOUTGOING1 = "/xctout"
 SlashCmdList.XCTOUTGOING = function(msg)
   local prefix = "|cff11a34axCT+|r outgoing:"
+  if not x.db.profile.spells.enableMergerDebug then
+    print(prefix, "turn on Show Spell IDs (Spell Merger) to use this")
+    return
+  end
   local cmd = type(msg) == "string" and msg:lower() or ""
   if cmd:match("reset") then
     local cal = Calibration()

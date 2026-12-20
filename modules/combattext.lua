@@ -23,8 +23,7 @@
      x.combat_events entries whose payload is secret there. A handler may
      therefore see a nil source/spell (no attribution on that client) or a
      secret value (spell name/id of an interrupted cast): secrets may be
-     formatted and printed, never compared, indexed or filtered. See
-     doc/forever-support.md, section 6.
+     formatted and printed, never compared, indexed or filtered.
 ]]
 
 local _, addon = ...
@@ -218,7 +217,7 @@ function x:UpdateCombatTextEvents(enable)
     if useEventSources then
       -- No combat log for addons: modules/sources.lua registers the replacement
       -- events on this frame. Registering the combat log here would be refused
-      -- with ADDON_ACTION_FORBIDDEN (doc/forever-support.md, 3.2).
+      -- with ADDON_ACTION_FORBIDDEN.
       x.RegisterEventSources(f)
     else
       xCP:RegisterCombat(x.CombatLogEvent)
@@ -593,7 +592,8 @@ function x:GetSpellTextureFormatted( spellID, message, iconSize, showInvisibleIc
     -- A secret spell id (an interrupted cast on Forever) may not be compared or
     -- used as a table key, but C_Spell takes it and returns a (secret) texture
     -- that string.format and the message frame accept.
-    icon = C_Spell.GetSpellTexture(spellID) or x.BLANK_ICON
+    local texture = C_Spell.GetSpellTexture(spellID)
+    if issecretvalue(texture) or texture ~= nil then icon = texture end
   elseif spellID == nil then
     icon = x.BLANK_ICON -- no spell attribution; keep the spacer (C_Spell rejects nil)
     blank = true
@@ -1452,7 +1452,7 @@ local CombatEventHandlers = {
 		-- Keep track of spells that go by
 		if args.spellId and TrackSpells() then x.spellCache.damage[args.spellId] = true end
 
-		if IsDamageFiltered(args.spellId or false) then return end
+		if args.spellId and IsDamageFiltered(args.spellId) then return end
 
 		-- Check for resists
 		if ShowResistances() then
@@ -1738,7 +1738,7 @@ local CombatEventHandlers = {
 		if not ShowMissTypes() then return end
 
 		-- Check if incoming spell is filtered
-		if IsDamageFiltered(args.spellId) then return end
+		if args.spellId and IsDamageFiltered(args.spellId) then return end
 
 		local message = _G["COMBAT_TEXT_"..args.missType] or _G[args.missType] or args.missType
 

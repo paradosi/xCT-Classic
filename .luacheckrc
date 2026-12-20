@@ -25,7 +25,7 @@ exclude_files = { "libs/**" }
 globals = {
 	"xCT_Plus",           -- the addon namespace, published for other addons
 	"xCTSavedDB",         -- SavedVariables, written on logout
-	"SlashCmdList", "StaticPopupDialogs",
+	"SlashCmdList", "StaticPopupDialogs", "SLASH_XCTOUTGOING1",
 	-- compat.lua installs these shims when the client lacks them
 	"C_Spell", "C_Item", "C_AddOns", "C_CurrencyInfo", "C_CombatText", "Enum",
 	"GetSpecializationInfo", "SetDesaturation",
@@ -71,6 +71,8 @@ read_globals = {
 	"FACTION_STANDING_INCREASED", "FACTION_STANDING_INCREASED_ACH_BONUS",
 	"FACTION_STANDING_DECREASED", "COMBATLOG_HONORGAIN", "COMBATLOG_HONORGAIN_NO_RANK",
 	"COMBATLOG_HONORAWARD",
+	"C_Timer", "C_ChatInfo", "C_SkillInfo", "C_SpellBook", "C_PaperDollInfo", "C_EventUtils",
+	"Blizzard_CombatLog_CurrentSettings", "COMBATLOG_FILTER_MINE", "COMBATLOG_FILTER_MY_PET",
 	"COMBAT_TEXT_SHOW_FRIENDLY_NAMES",
 	"COMBAT_TEXT_LOW_HEALTH_THRESHOLD", "COMBAT_TEXT_LOW_MANA_THRESHOLD",
 	"ENTERING_COMBAT", "LEAVING_COMBAT",
@@ -78,13 +80,16 @@ read_globals = {
 	-- Unit / player state
 	"UnitName", "UnitClass", "UnitRace", "UnitLevel", "UnitExists", "UnitGUID",
 	"UnitHealth", "UnitHealthMax", "UnitPower", "UnitPowerMax", "UnitPowerType",
-	"UnitIsPlayer", "UnitIsDeadOrGhost",
+	"UnitIsPlayer", "UnitIsDeadOrGhost", "UnitIsDead", "UnitIsUnit", "UnitCanAttack",
+	"UnitGetTotalAbsorbs", "UnitAttackSpeed", "IsInGroup",
+	"GetTotemInfo", "FIRE_TOTEM_SLOT", "WATER_TOTEM_SLOT",
+	"INVSLOT_MAINHAND", "INVSLOT_OFFHAND", "INVSLOT_RANGED",
 	"UnitInParty", "UnitInRaid", "UnitHasVehicleUI", "UnitFactionGroup",
 	"GetPlayerInfoByGUID", "GetShapeshiftForm", "GetComboPoints", "GetPetIcon",
 	"GetSpecialization", "GetNumSpecializations", "RAID_CLASS_COLORS", "PowerBarColor",
 
 	-- Spells and items
-	"GetSpellInfo", "GetSpellTexture", "GetSpellDescription",
+	"GetSpellInfo", "GetSpellTexture", "GetSpellDescription", "IsPlayerSpell",
 	"GetItemInfo", "GetItemCount", "GetItemQualityColor",
 	"GetAddOnMetadata", "EnableAddOn", "IsAddOnLoaded", "LoadAddOn",
 	"ITEM_QUALITY0_DESC", "ITEM_QUALITY1_DESC", "ITEM_QUALITY2_DESC",
@@ -149,5 +154,5 @@ read_globals = {
 	-- Misc API and WoW's Lua extensions
 	"GetRealmName", "SetCVar", "GetCVar", "IsShiftKeyDown",
 	"StaticPopup_Show", "StaticPopup_Hide",
-	"strsplit", "floor", "time", "tremove", "tinsert", "wipe",
+	"strsplit", "floor", "time", "tremove", "tinsert", "wipe", "bit", "utf8",
 }

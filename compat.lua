@@ -34,7 +34,7 @@ local _, addon = ...
 -- values, and the combat log is closed to addons. Classic Era and TBC Anniversary have
 -- neither restriction. Everything downstream branches on addon.useEventSources rather
 -- than on the interface number, so a client that gains or loses a capability is
--- handled by the capability, not by its version. See doc/forever-support.md, section 6.
+-- handled by the capability, not by its version.
 local hasSecrets = (C_Secrets and C_Secrets.HasSecretRestrictions and C_Secrets.HasSecretRestrictions()) or false
 local hasCombatLog = CombatLogGetCurrentEventInfo ~= nil
     or (C_CombatLog ~= nil and C_CombatLog.GetCurrentEventInfo ~= nil)

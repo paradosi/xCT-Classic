@@ -148,7 +148,7 @@ local function isCVarsDisabled( ) return x.db.profile.bypassCVars end
 
 -- The Blizzard floating combat text cvars written by x.cvar_update, keyed as in the
 -- profile. The mainline engine (WoW: Forever) renamed the survivors with a "_v2"
--- suffix and dropped the rest (doc/forever-support.md, 3.6); each write goes to
+-- suffix and dropped the rest; each write goes to
 -- whichever name the client has, or nowhere.
 local BOOLEAN_CVARS = {
   "enableFloatingCombatText",
@@ -250,6 +250,12 @@ x.cvar_update = function( force )
     COMBAT_THREAT_INCREASE_1, COMBAT_THREAT_INCREASE_3 = XCT_CT_INC_1, XCT_CT_INC_3
   end
 
+  -- Mainline engine: Blizzard's self text can stay enabled (its events feed the low
+  -- mana line, modules/sources.lua) while its own display is hidden.
+  if CombatText and CombatText.SetAlpha then
+    CombatText:SetAlpha(x.db.profile.blizzardFCT.hideBlizzardText and 0 or 1)
+  end
+
   if  isCVarsDisabled( ) then
     if force then
       StaticPopup_Show("XCT_PLUS_FORCE_CVAR_UPDATE")
@@ -269,12 +275,6 @@ x.cvar_update = function( force )
   end
   SetCVarIfExists("floatingCombatTextCombatDamageDirectionalOffset", x.db.profile.blizzardFCT.floatingCombatTextCombatDamageDirectionalOffset)
   SetCVarIfExists("floatingCombatTextCombatDamageDirectionalScale", x.db.profile.blizzardFCT.floatingCombatTextCombatDamageDirectionalScale)
-
-  -- Mainline engine: Blizzard's self text can stay enabled (its events feed the low
-  -- mana line, modules/sources.lua) while its own display is hidden.
-  if CombatText and CombatText.SetAlpha then
-    CombatText:SetAlpha(x.db.profile.blizzardFCT.hideBlizzardText and 0 or 1)
-  end
 end
 
 -- Generic Get/Set methods
@@ -1534,7 +1534,7 @@ addon.options.args["FloatingCombatText"] = {
         foreverNote = {
           type = "description",
           order = 3.2,
-          name = L["|cffFF8000This client|r (mainline engine) keeps only some of the settings on this page: the ones it dropped have no effect. Damage and healing over targets, the self text switch, auras, combat state, reactives, reputation, honor, dodge/parry/miss, damage reduction, energy gains, friendly healer names and float mode still apply. Low Mana/Health is kept on regardless: xCT+ needs Blizzard's message for its own low-mana line.\n"],
+          name = L["|cffFF8000This client|r (mainline engine) keeps only some of the settings on this page: the ones it dropped have no effect. Damage and healing over targets, the self text switch, auras, combat state, reactives, reputation, honor, dodge/parry/miss, damage reduction, energy gains, friendly healer names and float mode still apply. Low Mana/Health is kept on regardless: xCT+ needs Blizzard's message for its own low-mana line. With Bypass CVar Updates on, that line follows Blizzard's own setting instead.\n"],
           fontSize = 'small',
           hidden = function() return not addon.useEventSources end,
         },
