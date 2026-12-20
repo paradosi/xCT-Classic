@@ -231,8 +231,14 @@ local function NewFlight(cast)
   cast.flight = f
 end
 
+-- Light's Vigil: the paladin's next Holy Shock on the friend it is on also heals that
+-- friend's party, with a spell of its own per rank
+local vigil = { [1310911] = 1310912, [1311590] = 1311591, [1311595] = 1311596,
+  shock = { [20473] = true, [20929] = true, [20930] = true } }
+
 local function OnOwnCast(id, now)
   if id == SPELL_ATTACK then return end
+  if vigil[id] then vigil.heal, vigil.expires = vigil[id], now + 31 end
   local name = C_Spell.GetSpellName(id)
   if not issecretvalue(name) and type(name) == "string" and name:find("Totem", 1, true) then
     lastTotem = { id = id, t = now }
@@ -1656,6 +1662,11 @@ local function ExplainHeal(it, now)
       return true, channel.id, band(channel.d.flags, DIRECT_HEAL) == 0
     end
   end
+  -- Seal of Light heals the paladin on a melee hit
+  if ctx.swingFrame and HasUnit(it, "player") then
+    local seal = Linger(school, now, true, true)
+    if seal then return true, seal, false end
+  end
   return false
 end
 
@@ -1937,6 +1948,27 @@ end
 
 -- A debuff of the player's whose damage heals their group (Vampiric Embrace): when their hit
 -- of its school on that unit lands, the heals on friends of that moment are its own
+-- The heals left in the frame of a Holy Shock that healed, while a Vigil is up, are the Vigil's
+function vigil.Heals(now)
+  if not vigil.expires or now > vigil.expires then return end
+  local shock, healed = false, false
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "K" and it.cast and vigil.shock[it.cast.id] then shock = true end
+    if it.kind == "G" and it.heal and it.claimed then healed = true end
+  end
+  if not (shock and healed) then return end
+  for i = 1, itemCount do
+    local it = items[i]
+    if it.kind == "G" and it.heal and it.claimable and not it.claimed then
+      it.claimed = true
+      vigil.expires = nil
+      diag.claimed = diag.claimed + 1
+      HealLine(it.amount, it.flag, vigil.heal, false)
+    end
+  end
+end
+
 local function GroupHeals(now)
   for _, l in pairs(lingers) do
     if l.groupHeal and now <= l.expires then
@@ -2209,6 +2241,7 @@ local function OwnActions(now, melee, ranged)
     local it = items[i]
     if it.kind == "G" and it.claimed and it.hit and not it.heal and it.isTarget then addon.ownStrikeAt = now end
   end
+  vigil.Heals(now)
   GroupHeals(now)
   FlightCandidates(now)
   TargetMisses(now)
