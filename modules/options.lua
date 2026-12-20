@@ -146,20 +146,20 @@ addon.options = {
 -- A fast C-Var Update routine
 local function isCVarsDisabled( ) return x.db.profile.bypassCVars end
 
-
--- Blizzard's floating combat text settings, as named in the profile. TBC
--- 2.5.6 (and Classic Era by 1.15.9) moved to the shared combat text code,
--- where every one of these CVars carries a "_v2" suffix; written under the old names they
--- silently did nothing. ResolveFCTCVar picks whichever name the client has
--- and skips a setting the client lacks (the spell-mechanics ones exist only
--- on some clients).
-local BLIZZARD_FCT_TOGGLES = {
+-- The Blizzard floating combat text cvars written by x.cvar_update, keyed as in the
+-- profile. The mainline engine (WoW: Forever) renamed the survivors with a "_v2"
+-- suffix and dropped the rest; each write goes to
+-- whichever name the client has, or nowhere.
+local BOOLEAN_CVARS = {
+  "enableFloatingCombatText",
   "floatingCombatTextAllSpellMechanics",
   "floatingCombatTextAuras",
   "floatingCombatTextAuraFade",
   "floatingCombatTextCombatDamage",
   "floatingCombatTextCombatDamageAllAutos",
   "floatingCombatTextCombatHealing",
+  "floatingCombatTextCombatHealingAbsorbSelf",
+  "floatingCombatTextCombatHealingAbsorbTarget",
   "floatingCombatTextCombatLogPeriodicSpells",
   "floatingCombatTextCombatState",
   "floatingCombatTextComboPoints",
@@ -178,17 +178,66 @@ local BLIZZARD_FCT_TOGGLES = {
   "floatingCombatTextSpellMechanics",
   "floatingCombatTextSpellMechanicsOther",
 }
-local BLIZZARD_FCT_VALUES = {
-  "floatingCombatTextCombatDamageDirectionalOffset",
-  "floatingCombatTextCombatDamageDirectionalScale",
-}
-local function ResolveFCTCVar(name)
-  if GetCVar(name .. "_v2") ~= nil then return name .. "_v2" end
-  if GetCVar(name) ~= nil then return name end
+
+local cvarNameCache = {}
+local function ResolveCVarName(name)
+  local resolved = cvarNameCache[name]
+  if resolved ~= nil then return resolved or nil end
+  resolved = false
+  if C_CVar and C_CVar.GetCVarInfo then
+    -- pcall: whether an unknown name returns nothing or raises differs by client
+    -- The "_v2" name first: TBC 2.5.6 and Classic Era 1.15.9 renamed these too, and a
+    -- write under an old name that still exists does nothing there.
+    local ok, info = pcall(C_CVar.GetCVarInfo, name .. "_v2")
+    if ok and info ~= nil then
+      resolved = name .. "_v2"
+    else
+      ok, info = pcall(C_CVar.GetCVarInfo, name)
+      if ok and info ~= nil then resolved = name end
+    end
+  elseif GetCVar(name .. "_v2") ~= nil then
+    resolved = name .. "_v2"
+  elseif GetCVar(name) ~= nil then
+    resolved = name
+  end
+  cvarNameCache[name] = resolved
+  return resolved or nil
 end
 
--- Hides an option whose CVar this client does not have.
-local function isFCTCVarMissing(info) return ResolveFCTCVar(info[#info]) == nil end
+local function SetCVarIfExists(name, value)
+  local resolved = ResolveCVarName(name)
+  if resolved then SetCVar(resolved, value) end
+end
+
+-- =====================================================
+-- Event-source client (WoW: Forever) gating
+-- =====================================================
+-- Options that read data this client does not provide are disabled rather than hidden,
+-- so the panel keeps its shape, and a ForeverNote at the top of each affected section
+-- says why. Outgoing lines come from modules/outgoing.lua, which sets
+-- addon.outgoingSources; NoOutgoing gates the outgoing options on that. Their amounts
+-- are secret values, so whatever adds them up or compares them (the merger, the
+-- thresholds) hangs on SecretAmounts. cvarMissing greys a Blizzard FCT toggle whose
+-- cvar the client does not have under either name.
+local function OnEventSources() return addon.useEventSources end
+local function NotEventSources() return not addon.useEventSources end
+local function NoOutgoing() return addon.useEventSources and not addon.outgoingSources end
+local function SecretAmounts() return addon.useEventSources end
+local function cvarMissing(info) return isCVarsDisabled() or ResolveCVarName(info[#info]) == nil end
+local function ForeverNote(order, text)
+  return {
+    type = "description",
+    order = order,
+    fontSize = "small",
+    hidden = NotEventSources,
+    name = L["|cffFF8000On this client:|r "] .. text .. "\n",
+  }
+end
+
+
+-- Hides an option whose cvar this client does not have under either name (TBC 2.5.6 and
+-- Classic Era 1.15.9 have no spell-mechanics settings).
+local function isFCTCVarMissing(info) return ResolveCVarName(info[#info]) == nil end
 
 x.cvar_update = function( force )
   -- Floating Combat Text: Threat Changes
@@ -201,6 +250,12 @@ x.cvar_update = function( force )
     COMBAT_THREAT_INCREASE_1, COMBAT_THREAT_INCREASE_3 = XCT_CT_INC_1, XCT_CT_INC_3
   end
 
+  -- Mainline engine: Blizzard's self text can stay enabled (its events feed the low
+  -- mana line, modules/sources.lua) while its own display is hidden.
+  if CombatText and CombatText.SetAlpha then
+    CombatText:SetAlpha(x.db.profile.blizzardFCT.hideBlizzardText and 0 or 1)
+  end
+
   if  isCVarsDisabled( ) then
     if force then
       StaticPopup_Show("XCT_PLUS_FORCE_CVAR_UPDATE")
@@ -209,24 +264,17 @@ x.cvar_update = function( force )
     end
   end
 
-  if x.db.profile.blizzardFCT.enableFloatingCombatText then
-    SetCVar("enableFloatingCombatText", 1)
-  else
-    SetCVar("enableFloatingCombatText", 0)
+  for _, name in ipairs(BOOLEAN_CVARS) do
+    SetCVarIfExists(name, x.db.profile.blizzardFCT[name] and 1 or 0)
   end
-
-  for _, key in ipairs(BLIZZARD_FCT_TOGGLES) do
-    local cvar = ResolveFCTCVar(key)
-    if cvar then
-      SetCVar(cvar, x.db.profile.blizzardFCT[key] and 1 or 0)
-    end
+  if addon.useEventSources then
+    -- Blizzard's "Mana Low" message is the only low-mana signal on this client
+    -- (modules/sources.lua reads it through the CombatText hook), and Blizzard only
+    -- produces it while this cvar is on: keep it on whatever the profile's toggle says.
+    SetCVarIfExists("floatingCombatTextLowManaHealth", 1)
   end
-  for _, key in ipairs(BLIZZARD_FCT_VALUES) do
-    local cvar = ResolveFCTCVar(key)
-    if cvar then
-      SetCVar(cvar, x.db.profile.blizzardFCT[key])
-    end
-  end
+  SetCVarIfExists("floatingCombatTextCombatDamageDirectionalOffset", x.db.profile.blizzardFCT.floatingCombatTextCombatDamageDirectionalOffset)
+  SetCVarIfExists("floatingCombatTextCombatDamageDirectionalScale", x.db.profile.blizzardFCT.floatingCombatTextCombatDamageDirectionalScale)
 end
 
 -- Generic Get/Set methods
@@ -369,7 +417,7 @@ local function GetSpellHistory()
   end
 
   for i in pairs(x.spellCache.spells) do
-    local name, _, icon = GetSpellInfo(i)
+    local name, icon = C_Spell.GetSpellName(i), C_Spell.GetSpellTexture(i)
     spellHistory[tostring(i)] = sformat("|T%s:%d:%d:0:0:64:64:5:59:5:59|t %s (|cff11a34a%d)", icon or 0, 16, 16, name or UNKNOWN, i)
   end
 
@@ -405,7 +453,7 @@ local function GetDamageIncomingHistory()
   for i in pairs(damageHistory) do damageHistory[i] = nil end
 
   for i in pairs(x.spellCache.damage) do
-    local name, _, icon = GetSpellInfo(i)
+    local name, icon = C_Spell.GetSpellName(i), C_Spell.GetSpellTexture(i)
     damageHistory[tostring(i)] = sformat("|T%s:%d:%d:0:0:64:64:5:59:5:59|t %s (|cff11a34a%d)", icon or 0, 16, 16, name or UNKNOWN, i)
   end
 
@@ -416,7 +464,7 @@ local function GetHealingIncomingHistory()
   for i in pairs(healingHistory) do healingHistory[i] = nil end
 
   for i in pairs(x.spellCache.healing) do
-    local name, _, icon = GetSpellInfo(i)
+    local name, icon = C_Spell.GetSpellName(i), C_Spell.GetSpellTexture(i)
     healingHistory[tostring(i)] = sformat("|T%s:%d:%d:0:0:64:64:5:59:5:59|t %s (|cff11a34a%d)", icon or 0, 16, 16, name or UNKNOWN, i)
   end
 
@@ -436,6 +484,7 @@ addon.options.args["spells"] = {
       type = 'group',
       order = 11,
       args = {
+        foreverNote = ForeverNote(0.5, L["amounts are secret values on this client and cannot be added up. A hit the merger would merge (swings, pet attacks, the listed spells) is shown on its own, in the merged format: critical hits without their marks when \"Hide Merged Criticals\" is on, pet hits in the pet colour with the pet's icon. The intervals, \"Merge Ranged Attacks\" and the dispel and healing merges do nothing; auto shots follow \"Merge Melee Swings\", as on TBC."]),
 
         enableMerger = {
           order = 1,
@@ -478,6 +527,7 @@ addon.options.args["spells"] = {
         },
 
         mergeDispells = {
+          disabled = OnEventSources,
           order = 21,
           type = 'toggle',
           name = L["Merge Dispells by Spell Name"],
@@ -504,6 +554,7 @@ addon.options.args["spells"] = {
         },
 
         mergeRanged = {
+          disabled = SecretAmounts,
           order = 32,
           type = 'toggle',
           name = L["Merge Ranged Attacks"],
@@ -592,6 +643,7 @@ addon.options.args["spells"] = {
       order = 21,
       childGroups = 'select',
       args = {
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -626,6 +678,7 @@ addon.options.args["spells"] = {
       type = 'group',
       order = 22,
       args = {
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -647,6 +700,7 @@ addon.options.args["spells"] = {
       type = 'group',
       order = 23,
       args = {
+        foreverNote = ForeverNote(0.5, L["the intervals do nothing on this client (amounts cannot be added up), the checkboxes do: a listed spell is shown like a merged one, an unchecked one with its critical marks."]),
         title = {
           type = 'description',
           order = 0,
@@ -677,6 +731,7 @@ addon.options.args["spellFilter"] = {
       order = 10,
       guiInline = true,
       args = {
+        foreverNote = ForeverNote(0.5, L["the outgoing thresholds do nothing: outgoing amounts are secret values on this client and cannot be compared."]),
         listSpacer0 = {
           type = "description",
           order = 0,
@@ -701,6 +756,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageValue = {
+          disabled = SecretAmounts,
           order = 11,
           type = 'input',
           name = L["Outgoing Damage"],
@@ -710,6 +766,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageCritEnabled = {
+          disabled = SecretAmounts,
           order = 13,
           type = 'toggle',
           name = L["Use Custom Criticals"],
@@ -719,6 +776,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingDamageCritValue = {
+          disabled = SecretAmounts,
           order = 12,
           type = 'input',
           name = L["Outgoing Damage (Critical)"],
@@ -738,6 +796,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingValue = {
+          disabled = SecretAmounts,
           order = 15,
           type = 'input',
           name = L["Outgoing Healing"],
@@ -747,6 +806,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingCritEnabled = {
+          disabled = SecretAmounts,
           order = 17,
           type = 'toggle',
           name = L["Use Custom Criticals"],
@@ -756,6 +816,7 @@ addon.options.args["spellFilter"] = {
         },
 
         filterOutgoingHealingCritValue = {
+          disabled = SecretAmounts,
           order = 16,
           type = 'input',
           name = L["Outgoing Healing (Critical)"],
@@ -868,6 +929,7 @@ addon.options.args["spellFilter"] = {
       order = 20,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["this filter applies out of combat only. In combat the aura name is a secret value that cannot be compared with the list."]),
         title = {
           order = 0,
           type = "description",
@@ -919,6 +981,7 @@ addon.options.args["spellFilter"] = {
       order = 30,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["this filter applies out of combat only. In combat the aura name is a secret value that cannot be compared with the list."]),
         title = {
           order = 0,
           type = "description",
@@ -965,11 +1028,13 @@ addon.options.args["spellFilter"] = {
     },
 
     listProcs = {
+      disabled = OnEventSources,
       name = L["|cffFFFFFFFilter:|r |cff11a34aProcs|r"],
       type = 'group',
       order = 40,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["proc names are secret values on this client and cannot be filtered."]),
         title = {
           order = 0,
           type = "description",
@@ -1016,11 +1081,13 @@ addon.options.args["spellFilter"] = {
     },
 
     listSpells = {
+      disabled = NoOutgoing,
       name = L["|cffFFFFFFFilter:|r |cff11a34aOutgoing Spells|r"],
       type = 'group',
       order = 50,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["the spell of an outgoing line is worked out from your casts, auras and swings on this client, so a filtered spell can slip through when several of your spells land at the same moment."]),
         title = {
           order = 0,
           type = "description",
@@ -1119,11 +1186,13 @@ addon.options.args["spellFilter"] = {
 
 
     listDamage = {
+      disabled = OnEventSources,
       name = L["|cffFFFFFFFilter:|r |cff11a34aIncoming Damage|r"],
       type = 'group',
       order = 70,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["incoming damage carries no spell on this client, so there is nothing to filter by."]),
         title = {
           order = 0,
           type = "description",
@@ -1170,11 +1239,13 @@ addon.options.args["spellFilter"] = {
     },
 
     listHealing = {
+      disabled = OnEventSources,
       name = L["|cffFFFFFFFilter:|r |cff11a34aIncoming Healing|r"],
       type = 'group',
       order = 80,
       guiInline = false,
       args = {
+        foreverNote = ForeverNote(0.5, L["incoming heals carry no spell on this client, so there is nothing to filter by."]),
         title = {
           order = 0,
           type = "description",
@@ -1449,6 +1520,25 @@ addon.options.args["FloatingCombatText"] = {
           width = 'normal'
         },
 
+        hideBlizzardText = {
+          order = 3.1,
+          name = L["Hide Blizzard's Text"],
+          type = 'toggle',
+          desc = L["Keeps Blizzard's scrolling combat text enabled but invisible. On this client its |cffFF0000Mana Low|r message is the only low-mana signal available to xCT+, so enable the option above and hide its display here."],
+          width = 'double',
+          hidden = function() return not addon.useEventSources end,
+          get = get0,
+          set = set0,
+        },
+
+        foreverNote = {
+          type = "description",
+          order = 3.2,
+          name = L["|cffFF8000This client|r (mainline engine) keeps only some of the settings on this page: the ones it dropped have no effect. Damage and healing over targets, the self text switch, auras, combat state, reactives, reputation, honor, dodge/parry/miss, damage reduction, energy gains, friendly healer names and float mode still apply. Low Mana/Health is kept on regardless: xCT+ needs Blizzard's message for its own low-mana line. With Bypass CVar Updates on, that line follows Blizzard's own setting instead.\n"],
+          fontSize = 'small',
+          hidden = function() return not addon.useEventSources end,
+        },
+
         headerAppearance = {
           type = "description",
           order = 4,
@@ -1457,6 +1547,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatDamageDirectionalOffset = {
+          disabled = cvarMissing,
           order = 5,
           name = L["Direction Offset"],
           desc = L["The amount to offset the vertical origin of the directional damage numbers when they appear. (e.g. move them up and down)\n\n0 = Default"],
@@ -1467,6 +1558,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatDamageDirectionalScale = {
+          disabled = cvarMissing,
           order = 6,
           name = L["Direction Scale"],
           desc = L["The amount to scale the distance that directional damage numbers will move as they appear. Damage numbers will just scroll up if this is disabled.\n\n0 = Disabled\n1 = Default\n3.6 = Recommended"],
@@ -1486,6 +1578,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatDamage = {
+          disabled = cvarMissing,
           order = 11,
           name = L["Show Damage"],
           type = 'toggle',
@@ -1495,6 +1588,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatLogPeriodicSpells = {
+          disabled = cvarMissing,
           order = 12,
           name = L["Show DoTs"],
           type = 'toggle',
@@ -1504,6 +1598,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatDamageAllAutos = {
+          disabled = cvarMissing,
           order = 13,
           name = L["Show Auto Attacks"],
           type = 'toggle',
@@ -1513,6 +1608,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextPetMeleeDamage = {
+          disabled = cvarMissing,
           order = 14,
           name = L["Show Pet Melee"],
           type = 'toggle',
@@ -1522,6 +1618,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextPetSpellDamage = {
+          disabled = cvarMissing,
           order = 15,
           name = L["Show Pet Spells"],
           type = 'toggle',
@@ -1539,6 +1636,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatHealing = {
+          disabled = cvarMissing,
           order = 21,
           name = L["Show Healing"],
           type = 'toggle',
@@ -1548,6 +1646,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextFriendlyHealers = {
+          disabled = cvarMissing,
           order = 22,
           name = L["Show Friendly Healers"],
           type = 'toggle',
@@ -1557,6 +1656,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextDamageReduction = {
+          disabled = cvarMissing,
           order = 23,
           name = L["Show Damage Reduction"],
           type = 'toggle',
@@ -1574,6 +1674,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextEnergyGains = {
+          disabled = cvarMissing,
           order = 31,
           name = L["Show Energy"],
           type = 'toggle',
@@ -1583,6 +1684,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextPeriodicEnergyGains = {
+          disabled = cvarMissing,
           order = 32,
           name = L["Show Energy (Periodic)"],
           type = 'toggle',
@@ -1592,6 +1694,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextComboPoints = {
+          disabled = cvarMissing,
           order = 33,
           name = L["Show Combo Points"],
           type = 'toggle',
@@ -1601,6 +1704,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextHonorGains = {
+          disabled = cvarMissing,
           order = 34,
           name = L["Show Honor"],
           type = 'toggle',
@@ -1610,6 +1714,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextRepChanges = {
+          disabled = cvarMissing,
           order = 35,
           name = L["Show Rep Changes"],
           type = 'toggle',
@@ -1627,6 +1732,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextDodgeParryMiss = {
+          disabled = cvarMissing,
           order = 41,
           name = L["Show Miss Types"],
           type = 'toggle',
@@ -1636,6 +1742,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextAuras = {
+          disabled = cvarMissing,
           order = 42,
           name = L["Show Auras"],
           type = 'toggle',
@@ -1645,6 +1752,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextAuraFade = {
+          disabled = cvarMissing,
           order = 43,
           name = L["Show Aura Fade"],
           type = 'toggle',
@@ -1701,6 +1809,7 @@ addon.options.args["FloatingCombatText"] = {
         },
 
         floatingCombatTextCombatState = {
+          disabled = cvarMissing,
           order = 52,
           name = L["Show Combat State"],
           type = 'toggle',
@@ -1714,11 +1823,15 @@ addon.options.args["FloatingCombatText"] = {
           name = L["Show Low HP/Mana"],
           type = 'toggle',
           desc = OPTION_TOOLTIP_COMBAT_TEXT_SHOW_LOW_HEALTH_MANA .. L["\n\n|cffFF0000Requires Self Scrolling Combat Text|r"],
-          get = get0,
+          -- Kept on by x.cvar_update on the event-source client: Blizzard's "Mana Low"
+          -- message is xCT+'s only low-mana signal there (modules/sources.lua).
+          disabled = OnEventSources,
+          get = function(info) return addon.useEventSources or get0(info) end,
           set = set0_update,
         },
 
         floatingCombatTextReactives = {
+          disabled = cvarMissing,
           order = 54,
           name = L["Show Reactives"],
           type = 'toggle',
@@ -1799,6 +1912,7 @@ addon.options.args["SoundAlerts"] = {
   type = 'group',
   order = 6,
   args = {
+    foreverNote = ForeverNote(0.5, L["the low health and low mana sounds follow the game's own thresholds (35% health, 20% mana); the sliders do nothing."]),
     title = {
       type = "description",
       order = 0,
@@ -1837,7 +1951,7 @@ addon.options.args["SoundAlerts"] = {
       desc = L["Play a sound when you land a critical hit."],
       get = function() return x.db.profile.sounds.criticalHit.enabled end,
       set = function(_, value) x.db.profile.sounds.criticalHit.enabled = value end,
-      disabled = function() return not x.db.profile.sounds.enabled end,
+      disabled = function() return NoOutgoing() or not x.db.profile.sounds.enabled end,
     },
 
     criticalHitSound = {
@@ -1848,7 +1962,7 @@ addon.options.args["SoundAlerts"] = {
       values = AceGUIWidgetLSMlists.sound,
       get = function() return x.db.profile.sounds.criticalHit.sound end,
       set = function(_, value) x.db.profile.sounds.criticalHit.sound = value end,
-      disabled = function() return not x.db.profile.sounds.enabled or not x.db.profile.sounds.criticalHit.enabled end,
+      disabled = function() return NoOutgoing() or not x.db.profile.sounds.enabled or not x.db.profile.sounds.criticalHit.enabled end,
     },
 
     criticalHitTest = {
@@ -1988,7 +2102,7 @@ addon.options.args["SoundAlerts"] = {
       min = 10, max = 50, step = 5,
       get = function() return x.db.profile.sounds.lowHealth.threshold end,
       set = function(_, value) x.db.profile.sounds.lowHealth.threshold = value end,
-      disabled = function() return not x.db.profile.sounds.enabled or not x.db.profile.sounds.lowHealth.enabled end,
+      disabled = function() return OnEventSources() or not x.db.profile.sounds.enabled or not x.db.profile.sounds.lowHealth.enabled end,
     },
 
     lowHealthTest = {
@@ -2042,7 +2156,7 @@ addon.options.args["SoundAlerts"] = {
       min = 5, max = 40, step = 5,
       get = function() return x.db.profile.sounds.lowMana.threshold end,
       set = function(_, value) x.db.profile.sounds.lowMana.threshold = value end,
-      disabled = function() return not x.db.profile.sounds.enabled or not x.db.profile.sounds.lowMana.enabled end,
+      disabled = function() return OnEventSources() or not x.db.profile.sounds.enabled or not x.db.profile.sounds.lowMana.enabled end,
     },
 
     lowManaTest = {
@@ -2624,6 +2738,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Icons"],
           args = {
+            foreverNote = ForeverNote(0.5, L["icons appear on buff and debuff lines out of combat only. In combat the spell is a secret value and only its name can be shown."]),
             iconSizeSettings = {
               type = 'description',
               order = 1,
@@ -2713,6 +2828,7 @@ addon.options.args["Frames"] = {
           name = L["Misc"],
           type = 'group',
           args = {
+            foreverNote = ForeverNote(0.5, L["dispels and spell steals cannot be detected. Buff and debuff lines in combat ignore the filters. Killing blows show in the open world only (unit identities are secret in dungeons)."]),
             specialTweaks = {
               type = 'description',
               order = 0,
@@ -2817,6 +2933,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Frame"],
           args = {
+            foreverNote = ForeverNote(0.5, L["the combat log is closed to addons on this client, so an outgoing hit counts as yours when one of your own actions explains it the moment it lands: your swing or instant spell (the hit that comes with it, even when others hit the same target at that moment), your projectile (the hit of its school that arrives when its flight time says, learnt from your last bolt at that target), a tick of your DoT or HoT, your channel, a seal or poison proc, your damage shield, your pet's ability. Your pet's swings and your fire totem's strikes are told by their steady beat (alone at once, in a group once the beat is found). The first bolt at a new target can show a moment late. Amounts are secret values and cannot be added up: a hit the merger would merge is shown on its own, in the merged format, and nothing is filtered by size. Absorbs, overhealing, names and the Kill Command swap are not available."]),
             frameSettings = {
               type = 'description',
               order = 0,
@@ -3077,6 +3194,7 @@ addon.options.args["Frames"] = {
         },
 
         icons = {
+          disabled = NoOutgoing,
           order = 30,
           type = 'group',
           name = L["Icons"],
@@ -3166,6 +3284,7 @@ addon.options.args["Frames"] = {
         },
 
         names = {
+          disabled = OnEventSources,
           order = 50,
           type = 'group',
           name = L["Names"],
@@ -3399,6 +3518,7 @@ addon.options.args["Frames"] = {
         },
 
         specialTweaks = {
+          disabled = NoOutgoing,
           order = 60,
           type = 'group',
           name = L["Misc"],
@@ -3470,6 +3590,7 @@ addon.options.args["Frames"] = {
               desc = L["Change the source of |cff11a34aKill Command|r to be the |cffFF8000Player|r. This is helpful when you to turn off |cffFF8000Pet|r damage."],
               get = get2,
               set = set2,
+              disabled = OnEventSources,
               hidden = function()return x.player.class~='HUNTER'end
             },
             enableVehicleDmg = {
@@ -3518,7 +3639,7 @@ addon.options.args["Frames"] = {
               desc = L["Displays overhealing."],
               get = get2,
               set = set2,
-              disabled = isFrameItemDisabled,
+              disabled = function(info) return OnEventSources() or isFrameItemDisabled(info) end,
             },
             enableOverhealingSubtraction  = {
               order = 35,
@@ -3528,7 +3649,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing
               end,
             },
@@ -3547,7 +3668,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing
               end,
             },
@@ -3559,7 +3680,7 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing or
                   not x.db.profile.frames.outgoing.enableOverhealingFormat
               end,
@@ -3572,7 +3693,7 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
-                return not x.db.profile.frames.outgoing.enabledFrame or
+                return OnEventSources() or not x.db.profile.frames.outgoing.enabledFrame or
                   not x.db.profile.frames.outgoing.enableOverhealing or
                   not x.db.profile.frames.outgoing.enableOverhealingFormat
               end,
@@ -3644,6 +3765,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Frame"],
           args = {
+            foreverNote = ForeverNote(0.5, L["the combat log is closed to addons on this client, so an outgoing hit counts as yours when one of your own actions explains it the moment it lands: your swing or instant spell (the hit that comes with it, even when others hit the same target at that moment), your projectile (the hit of its school that arrives when its flight time says, learnt from your last bolt at that target), a tick of your DoT or HoT, your channel, a seal or poison proc, your damage shield, your pet's ability. Your pet's swings and your fire totem's strikes are told by their steady beat (alone at once, in a group once the beat is found). The first bolt at a new target can show a moment late. Amounts are secret values and cannot be added up: a hit the merger would merge is shown on its own, in the merged format, and nothing is filtered by size. Absorbs, overhealing, names and the Kill Command swap are not available."]),
             frameSettings = {
               type = 'description',
               order = 0,
@@ -3932,6 +4054,7 @@ addon.options.args["Frames"] = {
         },
 
         icons = {
+          disabled = NoOutgoing,
           order = 30,
           type = 'group',
           name = L["Icons"],
@@ -4021,6 +4144,7 @@ addon.options.args["Frames"] = {
         },
 
         names = {
+          disabled = OnEventSources,
           order = 50,
           type = 'group',
           name = L["Names"],
@@ -4254,6 +4378,7 @@ addon.options.args["Frames"] = {
         },
 
         specialTweaks = {
+          disabled = NoOutgoing,
           order = 60,
           type = 'group',
           name = L["Misc"],
@@ -4611,6 +4736,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Icons"],
           args = {
+            foreverNote = ForeverNote(0.5, L["incoming damage carries no spell on this client, so there is nothing to draw an icon for."]),
             iconSizeSettings = {
               type = 'description',
               order = 1,
@@ -4719,6 +4845,7 @@ addon.options.args["Frames"] = {
           get = getNameFormat,
           set = setNameFormat,
           args = {
+            foreverNote = ForeverNote(0.5, L["incoming damage carries no attacker or spell name on this client."]),
             namesDescription = {
               type = 'description',
               order = 1,
@@ -5061,6 +5188,7 @@ addon.options.args["Frames"] = {
           name = L["Misc"],
           type = 'group',
           args = {
+            foreverNote = ForeverNote(0.5, L["a reduced hit shows the reduction type without the amount taken off; a fully absorbed, blocked or resisted hit shows as a miss type."]),
             specialTweaks = {
               type = 'description',
               order = 0,
@@ -5389,6 +5517,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Icons"],
           args = {
+            foreverNote = ForeverNote(0.5, L["incoming heals carry no spell on this client, so there is nothing to draw an icon for; the invisible spacer still applies."]),
             iconSizeSettings = {
               type = 'description',
               order = 1,
@@ -5481,6 +5610,7 @@ addon.options.args["Frames"] = {
           get = getNameFormat,
           set = setNameFormat,
           args = {
+            foreverNote = ForeverNote(0.5, L["incoming heals carry no healer or spell name on this client."]),
             namesDescription = {
               type = 'description',
               order = 1,
@@ -5621,6 +5751,7 @@ addon.options.args["Frames"] = {
             },
 
             NPC = {
+              disabled = OnEventSources,
               order = 20,
               type = 'group',
               name = L["Events from a NPC"],
@@ -5711,6 +5842,7 @@ addon.options.args["Frames"] = {
           name = L["Misc"],
           type = 'group',
           args = {
+            foreverNote = ForeverNote(0.5, L["overhealing, absorbed healing and pet heals are not reported on this client, and a heal does not say who cast it, so \"Show My Heals Only\" cannot apply: every incoming heal is shown."]),
             specialTweaks = {
               type = 'description',
               order = 0,
@@ -5718,6 +5850,7 @@ addon.options.args["Frames"] = {
               fontSize = 'large',
             },
             enableOverHeal = {
+              disabled = OnEventSources,
               order = 4,
               type = 'toggle',
               name = L["Show Overheals"],
@@ -5733,6 +5866,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
+                if OnEventSources() then return true end
                 return not x.db.profile.frames.healing.enabledFrame or
                   not x.db.profile.frames.healing.enableOverHeal
               end,
@@ -5745,6 +5879,7 @@ addon.options.args["Frames"] = {
               get = get2,
               set = set2,
               disabled = function(info)
+                if OnEventSources() then return true end
                 return not x.db.profile.frames.healing.enabledFrame or
                   not x.db.profile.frames.healing.enableOverHeal
               end,
@@ -5757,6 +5892,7 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
+                if OnEventSources() then return true end
                 return not x.db.profile.frames.healing.enabledFrame or
                   not x.db.profile.frames.healing.enableOverHeal or
                   not x.db.profile.frames.healing.enableOverHealFormat
@@ -5770,12 +5906,14 @@ addon.options.args["Frames"] = {
               get = getTextIn2,
               set = setTextIn2,
               disabled = function(info)
+                if OnEventSources() then return true end
                 return not x.db.profile.frames.healing.enabledFrame or
                   not x.db.profile.frames.healing.enableOverHeal or
                   not x.db.profile.frames.healing.enableOverHealFormat
               end,
             },
             hideAbsorbedHeals = {
+              disabled = OnEventSources,
               order = 10,
               type = 'toggle',
               name = L["Hide Absorbed Heals"],
@@ -5784,6 +5922,7 @@ addon.options.args["Frames"] = {
               set = set2,
             },
             enableSelfAbsorbs = {
+              disabled = OnEventSources,
               order = 11,
               type = 'toggle',
               name = L["Show Absorbs"],
@@ -5792,6 +5931,7 @@ addon.options.args["Frames"] = {
               set = set2,
             },
             showOnlyMyHeals = {
+              disabled = OnEventSources,
               order = 12,
               type = 'toggle',
               name = L["Show My Heals Only"],
@@ -5806,7 +5946,7 @@ addon.options.args["Frames"] = {
               desc = L["Will also attempt to show the player pet's healing."],
               get = get2,
               set = set2,
-              disabled = function() return not x.db.profile.frames.healing.showOnlyMyHeals end
+              disabled = function() return OnEventSources() or not x.db.profile.frames.healing.showOnlyMyHeals end
             },
           },
         },
@@ -6137,6 +6277,7 @@ addon.options.args["Frames"] = {
           name = L["Misc"],
           type = 'group',
           args = {
+            foreverNote = ForeverNote(0.5, L["power gains carry no power type on this client; your primary power is assumed, and periodic gains cannot be told apart."]),
             specialTweaks = {
               type = 'description',
               order = 0,
@@ -6488,6 +6629,7 @@ addon.options.args["Frames"] = {
           type = 'group',
           name = L["Icons"],
           args = {
+            foreverNote = ForeverNote(0.5, L["proc names are secret values on this client; no icon can be looked up for them."]),
             iconSizeSettings = {
               type = 'description',
               order = 1,

@@ -24,6 +24,38 @@
 -- it, and a global by that name on Classic misleads other addons that test
 -- for it to detect Retail.
 
+local _, addon = ...
+
+-- =====================================================
+-- Client capability flags
+-- =====================================================
+-- WoW: Forever (interface 16001) runs the mainline 12.x engine on vanilla data: unit
+-- health, power, auras in combat and every COMBAT_TEXT_UPDATE payload are secret
+-- values, and the combat log is closed to addons. Classic Era and TBC Anniversary have
+-- neither restriction. Everything downstream branches on addon.useEventSources rather
+-- than on the interface number, so a client that gains or loses a capability is
+-- handled by the capability, not by its version.
+local hasSecrets = (C_Secrets and C_Secrets.HasSecretRestrictions and C_Secrets.HasSecretRestrictions()) or false
+local hasCombatLog = CombatLogGetCurrentEventInfo ~= nil
+    or (C_CombatLog ~= nil and C_CombatLog.GetCurrentEventInfo ~= nil)
+addon.hasSecrets = hasSecrets
+addon.useEventSources = hasSecrets or not hasCombatLog
+
+-- Secret-value predicates: the real globals on Forever, constant false elsewhere, so
+-- every guard in the modules reads the same on all three clients.
+addon.issecretvalue = issecretvalue or function() return false end
+addon.issecrettable = issecrettable or function() return false end
+
+-- Mainline dropped the SetDesaturation global (classic keeps it in UIParent.lua); the
+-- vendored AceGUI-3.0 r41 CheckBox widget still calls it for every disabled checkbox.
+-- No vendored library defines it, so a shim here cannot shadow one.
+if not SetDesaturation then
+    function SetDesaturation(texture, desaturation)
+        texture:SetDesaturated(desaturation)
+    end
+end
+
+
 -- Spell school bitmasks. Some Classic clients do not expose these, and
 -- config/profile.lua needs them at load time to key its per-school colours.
 -- Values from FrameXML/CombatFeedback.lua. Filled in only where missing, so a

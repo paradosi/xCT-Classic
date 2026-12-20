@@ -536,7 +536,7 @@ function x:UpdateAuraSpellFilter(specific)
           }
         elseif mode == "spell" then
           local spellID = tonumber(string_match(id, "%d+"))
-          local spellName = GetSpellInfo(spellID or id)
+          local spellName = C_Spell.GetSpellName(spellID or id)
           if spellName then
             updated = true
             entries[id] = {
@@ -587,7 +587,7 @@ function x.AddFilteredSpell(name, category)
 
   if category == "listSpells" then
     local spellID = tonumber(string_match(name, "%d+"))
-    if not spellID or not GetSpellInfo(spellID) then
+    if not spellID or not C_Spell.GetSpellName(spellID) then
       print(L["|cff11a34axCT+|r  Could not add invalid Spell ID: |cff798BDD"] .. name .. "|r")
       return
     end
@@ -606,7 +606,7 @@ function x.RemoveFilteredSpell(name, category)
 
   if category == "listSpells" then
     local spellID = tonumber(string_match(name, "%d+"))
-    if not spellID or not GetSpellInfo(spellID) then
+    if not spellID or not C_Spell.GetSpellName(spellID) then
       print(L["|cff11a34axCT+|r  Could not remove invalid Spell ID: |cff798BDD"] .. name .. "|r")
       return
     end
@@ -930,7 +930,13 @@ do
 
     -- The Sink Function
     function(addon, text, r, g, b, font, size, outline, sticky, location, icon)
-      local settings = x.db.profile.frames[location or "general"]
+      -- The scroll area list below hands LibSink frame *titles*, so accept a
+      -- title or a frame name here and fall back to the General frame.
+      location = frames[location] or location
+      if not location or not x.db.profile.frames[location] then
+        location = "general"
+      end
+      local settings = x.db.profile.frames[location]
       if settings.iconsEnabled and icon then
         if settings.fontJustify == "LEFT" then
           text = string_format("%s %s", string_format(" |T%s:%d:%d:0:0:64:64:5:59:5:59|t", icon, settings.iconSize, settings.iconSize), text)
@@ -939,7 +945,7 @@ do
         end
       end
       color[1] = r; color[2] = g; color[3] = b
-      x:AddMessage(location or "general", text, color)
+      x:AddMessage(location, text, color)
     end,
 
     -- List Active Scrolling Areas
@@ -1106,7 +1112,7 @@ function x:OpenxCTCommand(input)
       x.player.unit = ""
     else
       x.player.unit = "custom"
-      CombatTextSetActiveUnit(unit)
+      C_CombatText.SetActiveUnit(unit)
     end
 
     x:UpdatePlayer()
@@ -1231,7 +1237,7 @@ function x:TrackxCTCommand(input)
     x.player.unit = ""
   else
     x.player.unit = "custom"
-    CombatTextSetActiveUnit("target")
+    C_CombatText.SetActiveUnit("target")
   end
 
   x:UpdatePlayer()

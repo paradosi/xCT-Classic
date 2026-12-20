@@ -1,5 +1,21 @@
 # xCT+ Classic Changelog
 
+## Unreleased
+
+### WoW: Forever
+- Loads on Forever (interface 16001, `xCT+_Camelot.toc`). The combat log is closed to addons there and most amounts are secret, so `modules/sources.lua` and `modules/outgoing.lua` build the lines from the events that are left.
+- Outgoing damage, healing and misses come back. A hit on your target counts as yours when one of your own actions explains it: your swing, an instant or landing spell, a DoT or HoT tick on its beat, a channel, a seal or weapon proc, a totem pulse or your pet. Icons come from `modules/forever_spells.lua`, which is generated from the game's own data.
+- Paladin seals: one at a time, Seal of Command by its own cast event, and the copies Unsealed Wrath stores strike again with the next swing.
+- Incoming heals show the healer, heals over time and crits, power gains show their power type.
+- Interrupts on any enemy, killing blows in dungeons too, dispels, outgoing shields (Power Word: Shield, Ice Barrier) and skill ups while chat is locked down.
+- Procs, buffs and debuffs keep their icons in combat. An incoming spell hit shows the spell when exactly one enemy cast at you just before.
+- Amounts are secret, so sums, overheal and minimum amounts can't work there. Merged spells show hit by hit, the options that can't apply are greyed out.
+- "Hide Blizzard's Text" keeps Blizzard's own combat text on but invisible, since its "Mana Low" message is the only low-mana signal on that client.
+
+### Bug Fixes
+- Loot messages errored on the mainline engine, whose item links use a named colour (`|cnIQ1:`). Both forms are matched now.
+- Skill-up lines never showed: the handler sat in the wrong event table.
+
 ## 4.7.6 — 2026-11-05
 
 ### Bug Fixes
