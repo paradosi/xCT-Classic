@@ -37,7 +37,7 @@ local _, addon = ...
 -- handled by the capability, not by its version.
 local hasSecrets = (C_Secrets and C_Secrets.HasSecretRestrictions and C_Secrets.HasSecretRestrictions()) or false
 local hasCombatLog = CombatLogGetCurrentEventInfo ~= nil
-    or (C_CombatLog ~= nil and C_CombatLog.GetCurrentEventInfo ~= nil)
+    or (C_CombatLog and C_CombatLog.GetCurrentEventInfo) ~= nil
 addon.hasSecrets = hasSecrets
 addon.useEventSources = hasSecrets or not hasCombatLog
 

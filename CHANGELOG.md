@@ -1,11 +1,12 @@
 # xCT+ Classic Changelog
 
-## Unreleased
+## 4.8.0 — 2026-12-20
 
 ### WoW: Forever
 - Loads on Forever (interface 16001, `xCT+_Camelot.toc`). The combat log is closed to addons there and most amounts are secret, so `modules/sources.lua` and `modules/outgoing.lua` build the lines from the events that are left.
 - Outgoing damage, healing and misses come back. A hit on your target counts as yours when one of your own actions explains it: your swing, an instant or landing spell, a DoT or HoT tick on its beat, a channel, a seal or weapon proc, a totem pulse or your pet. Icons come from `modules/forever_spells.lua`, which is generated from the game's own data.
 - Paladin seals: one at a time, Seal of Command by its own cast event, and the copies Unsealed Wrath stores strike again with the next swing.
+- Paladin heals: the party heals of Light's Vigil and the Seal of Light heal on yourself are credited to you.
 - Incoming heals show the healer, heals over time and crits, power gains show their power type.
 - Interrupts on any enemy, killing blows in dungeons too, dispels, outgoing shields (Power Word: Shield, Ice Barrier) and skill ups while chat is locked down.
 - Procs, buffs and debuffs keep their icons in combat. An incoming spell hit shows the spell when exactly one enemy cast at you just before.
